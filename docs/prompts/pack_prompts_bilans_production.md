@@ -1,4 +1,4 @@
-# Pack de Prompts Cursor — Bilans_production
+# Pack de Prompts — Bilans_production
 
 ## Bloc commun (a prefixer souvent)
 
@@ -478,66 +478,49 @@ Reprendre les etapes 1–3 du Prompt 24 en limitant l'audit, le design et l'impl
 Verification: pytest cible + un smoke sur <profil_id> uniquement.
 ```
 
-### Prompt 25 — Defaults mise en page cartes QGIS (réf. profil global)
+### Prompt 25 — Modification / Ajout d'éléments de la mise en page (Layout QGIS)
 
 ```text
-Objectif:
-Extraire et paramétrer les éléments généraux des mises en page cartographiques (actuellement hardcodés en Python ou fixés dans le .qgz). Centraliser ces réglages dans une configuration YAML (ex: `layout_defaults.yaml`) et utiliser le layout du profil "global" comme modèle de référence. Tous les autres profils seront harmonisés comme des variations de ce profil global.
-Ce prompt est un modèle : l'utilisateur a conservé ci-dessous UNIQUEMENT les éléments qu'il souhaite modifier.
+Objectif: 
+Modifier, corriger ou ajouter un ou plusieurs éléments spécifiques sur la mise en page cartographique (Layout QGIS), sans dégrader le reste de la carte ni les autres profils.
 
-[INSTRUCTIONS UTILISATEUR : SUPPRIMEZ LES LIGNES NON DÉSIRÉES ET PRÉCISEZ LES VALEURS CIBLES ENTRE CROCHETS]
+[INSTRUCTIONS UTILISATEUR : CONSERVEZ UNIQUEMENT LES SECTIONS PERTINENTES, SUPPRIMEZ LES AUTRES, ET PRÉCISEZ VOTRE DEMANDE ENTRE CROCHETS]
 
-### 1. Format d'export et page
-- Fichiers concernés : `src/bilans/cartographie/config_cartes_model.py`, `src/bilans/cartographie/config_cartes.py`
-- Format d'image (ex: png, jpeg) : [Préciser la valeur cible]
-- Résolution DPI (ex: 300) : [Préciser la valeur cible]
-- Taille de page (ex: A4) : [Préciser la valeur cible]
-- Orientation (ex: landscape) : [Préciser la valeur cible]
+### 1. Titres et Sous-titres
+- Fichiers concernés : `src/bilans/cartographie/production_cartographique.py` (variables `layout_title_item_id`, etc.), `src/bilans/cartographie/param/profils_cartes.yaml`
+- Demande : [Ex: Changer la taille de la police du titre principal, ajuster le positionnement, modifier la logique de texte généré]
 
-### 2. Éléments fixes de la mise en page (Textes et Légende)
-- Fichier concerné : `src/bilans/cartographie/production_cartographique.py`
-- ID de l'item Titre (`layout_title_item_id` actuel : 'titre_principal') : [Modifier si besoin]
-- ID de l'item Sous-titre (`layout_subtitle_item_id` actuel : 'sous_titre') : [Modifier si besoin]
-- Légende : [Préciser si la légende doit être standardisée, repositionnée, etc.]
+### 2. Légende
+- Fichiers concernés : `ref/programme/sig/bilans_carte.qgz`, `src/bilans/cartographie/production_cartographique.py`
+- Demande : [Ex: Fixer le nombre de colonnes, forcer la taille de la police des items, ajuster l'espacement entre groupes]
 
-### 3. Bandeau et Logos (Actuellement hardcodés en Python)
-- Fichier concerné : `src/bilans/cartographie/production_cartographique.py`
-- Bandeau Haut (fonction `_ensure_logo_bandeau`, id `bandeau_logos_ofb`, hauteur `min(25mm, 15% page)`) : [Préciser la nouvelle règle, ex: extraire en YAML, forcer la hauteur à 20mm]
-- Logo OFB Bas Droite (constantes `LOGO_OFB_BAS_DROITE_*`, marges, id `logo_ofb_bas_droite`) : [Préciser la nouvelle règle, ex: extraire en YAML, définir les marges]
+### 3. Bandeau Haut et Logos
+- Fichiers concernés : `src/bilans/cartographie/production_cartographique.py` (fonctions `_ensure_logo_bandeau`, `_setup_layout_logos`, etc.)
+- Demande : [Ex: Ajouter un nouveau logo partenaire, modifier la hauteur du bandeau, changer les marges du logo OFB]
 
-### 4. Composants du Layout QGIS de référence (Fichier .qgz)
-- Fichier concerné : `ref/programme/sig/bilans_carte.qgz`
-- Layout de référence (Modèle) : [Préciser le nom exact du layout global dans le .qgz, ex: "Layout_Global"]
-- Composants QGIS (Carte item 65639, Échelle, Flèche Nord) : [Préciser s'il faut ajuster leur taille ou position via script Python (apply_layout_defaults) ou manuellement]
+### 4. Échelle, Flèche du Nord et Emprise Carte
+- Fichiers concernés : `ref/programme/sig/bilans_carte.qgz` (éléments du layout), `src/bilans/cartographie/production_cartographique.py` (fonction `apply_map_extent_for_department`)
+- Demande : [Ex: Déplacer la flèche du nord, changer le style de la barre d'échelle, ajuster les marges de l'emprise départementale]
+
+### 5. Format d'export (Page, Résolution)
+- Fichiers concernés : `src/bilans/cartographie/config_cartes_model.py`, `src/bilans/cartographie/config_cartes.py`, `src/bilans/cartographie/param/profils_cartes.yaml`
+- Demande : [Ex: Passer l'export en format A3 paysage, augmenter l'export à 600 DPI]
 
 ---
 
 Contexte & Contraintes techniques absolues (pour l'agent) :
 1. Ne JAMAIS écraser les symbologies de couches (RuleRenderer QGIS).
-2. L'absence de QGIS sur la machine ne doit générer aucune erreur bloquante.
-3. Rétrocompatibilité : Tout profil ne spécifiant pas de `layout_defaults` doit conserver le comportement actuel.
-4. Les migrations de variables hardcodées (logos, bandeau) vers le YAML ne doivent engendrer aucune modification visuelle sur le layout de référence (tolérance au pixel près).
-5. Ne pas traiter les variations spécifiques induites par les règles de profil (couches métier, symbologies).
-
-Fichiers sources prioritaires à lire AVANT toute modification :
-@ref/programme/sig/bilans_carte.qgz
-@src/bilans/cartographie/production_cartographique.py
-@src/bilans/cartographie/config_cartes_model.py
-@src/bilans/cartographie/param/profils_cartes.yaml
+2. L'absence de QGIS sur la machine ne doit générer aucune erreur bloquante lors de l'exécution en ligne de commande.
+3. Rétrocompatibilité : Les profils non ciblés par la demande doivent conserver leur rendu exact.
+4. Zéro régression : la modification d'un élément ne doit pas casser l'alignement ou occulter les autres éléments du layout.
 
 Étapes de travail exigées (Stop & Go à chaque étape) :
-1) Audit (Lecture seule) : Analysez le code actuel et les fichiers .qgz/.py uniquement pour les éléments sélectionnés ci-dessus. Produisez un récapitulatif strict de ce qui va être modifié (ancien comportement vs nouveau comportement dicté par le YAML). **Attendez la validation de l'utilisateur (Stop & Go)**.
-2) Création du Design : Créez le fichier de configuration YAML (ex: `layout_defaults.yaml`) et mettez à jour `config_cartes_model.py` (Pydantic). Modifiez `export_layout()` dans `production_cartographique.py` pour consommer ces valeurs AVANT l'export d'image. Gérer la rétrocompatibilité. **Attendez la validation (Stop & Go)**.
-3) Implémentation par lots : 
-   - Lot 1: Config + Modèles
-   - Lot 2: Application dans l'export QGIS (`production_cartographique.py`)
-   - Lot 3: Harmonisation des profils existants
-   - Lot 4: Tests et non-régression
-
-Vérification finale obligatoire :
-1) Lancer `python -m pytest -q` ciblé sur les tests de configuration (ex: `test_cartographie_config.py`).
-2) Lancer un smoke test QGIS : `python -m bilans --profil global --cartes --dept-code 21`
-3) Analyser les logs pour s'assurer de l'absence d'erreurs QGIS.
-4) Effectuer une comparaison visuelle stricte : les PDF et PNG générés doivent respecter la nouvelle configuration sans casser l'existant.
+1) Audit (Lecture seule) : Analysez le code actuel (Python/YAML) et le contexte QGIS uniquement pour les éléments conservés ci-dessus. Produisez un récapitulatif strict de ce qui va être modifié et comment (approche technique). **Attendez la validation de l'utilisateur (Stop & Go)**.
+2) Implémentation : Appliquez les modifications dans le Python ou le YAML. (Si le `.qgz` doit être modifié, fournissez un script PyQGIS one-shot ou indiquez précisément la marche à suivre). **Attendez la validation (Stop & Go)**.
+3) Vérification finale : 
+   - Lancer un test ciblé : `.\scripts\windows\lancer_bilans_qgis.bat --profil global --cartes --date-deb 2025-01-01 --date-fin 2025-12-31 --echelle departement --code 21 --diffusion externe`
+   - Vérifier visuellement le PNG généré pour s'assurer que la demande est bien prise en compte sans casser l'existant.
 ```
+
+
 
