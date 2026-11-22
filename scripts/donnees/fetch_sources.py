@@ -23,18 +23,19 @@ Ce script automatise la synchronisation des bases de données de police depuis l
 réseau de l'OFB (`\\\\domaine.interne\\dfs\\COMMUNS\\...`) vers le dossier local `data/sources/`.
 
 Rôles :
-  1. `archive_existing_sources()` : sauvegarde horodatée des anciennes données locales dans `data/sources_archive/`.
-  2. Récupération des extractions PVe, OSCEAN (PEJ / PA) et couches SIG d'infrastructures.
-  3. Normalisation des noms de fichiers pour l'ingestion automatique par le chargeur `chargeurs_donnees.py`.
+  1. Synchronisation différentielle sécurisée avec restauration locale depuis `data/sources_archive/`.
+  2. Archivage ciblé des seuls fichiers remplacés ou obsolètes dans `data/sources_archive/<horodatage>/`.
+  3. Récupération des extractions PVe, OSCEAN (PEJ / PA) et couches SIG d'infrastructures.
 ========================================================================================
 """
 import os
-import shutil
-import glob
 import re
+import shutil
+import stat
+import sys
 from datetime import datetime
 from pathlib import Path
-import stat
+from typing import Optional
 
 # Chemins
 SERVER_ROOT = Path(r"\\SERVEUR_DFS\PARTAGE\SOURCES")
@@ -48,177 +49,328 @@ LOCAL_SOURCES_SIG = LOCAL_SOURCES / "sig"
 ARCHIVE_DIR = LOCAL_ROOT / "data" / "sources_archive"
 MARKER_FILE = LOCAL_SOURCES / ".download_complete"
 
-def archive_existing_sources():
-    if not LOCAL_SOURCES.exists():
-        return
-    
-    # S'il est vide, on ne fait rien
-    if not any(LOCAL_SOURCES.iterdir()):
-        return
 
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    archive_path = ARCHIVE_DIR / timestamp
-    
-    print(f"Archivage des sources existantes vers : {archive_path}")
-    archive_path.parent.mkdir(parents=True, exist_ok=True)
-    
-    # Pour éviter de déplacer le dossier racine complet (ce qui pourrait gêner Git si des choses sont trackées),
-    # on déplace le contenu de data/sources/ vers l'archive.
-    archive_path.mkdir(exist_ok=True)
-    for item in LOCAL_SOURCES.iterdir():
-        if item.name == ".gitkeep":
-            continue
-        dest = archive_path / item.name
-        try:
-            shutil.move(str(item), str(dest))
-        except PermissionError as e:
-            print(f"\n[ERREUR] Impossible de déplacer '{item.name}'.")
-            print(f"Détail de l'erreur : {e}")
-            print("\n-> Le fichier est probablement ouvert dans QGIS ou un autre programme.")
-            print("-> Veuillez fermer QGIS et relancer le script.")
-            import sys
-            sys.exit(1)
-        except Exception as e:
-            print(f"\n[ERREUR inattendue] Impossible de déplacer '{item.name}' : {e}")
-            import sys
-            sys.exit(1)
-    
-    print("Archivage terminé.")
+def _extract_date_from_filename(name: str) -> tuple[int, int, int]:
+    """Extrait une date (AAAA, MM, JJ) d'un nom de fichier, ou (0, 0, 0) si absente."""
+    m_fr = re.search(r"(?<!\d)(\d{2})\.(\d{2})\.((?:19|20)\d{2})(?!\d)", name)
+    if m_fr:
+        day, month, year = int(m_fr.group(1)), int(m_fr.group(2)), int(m_fr.group(3))
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            return (year, month, day)
+    m_iso = re.search(r"(?<!\d)((?:19|20)\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)", name)
+    if m_iso:
+        return (int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+    return (0, 0, 0)
 
-def get_latest_file(directory: Path, pattern: str) -> Path:
-    """Trouve le fichier le plus récent (basé sur la date de modification) qui correspond au motif."""
-    files = list(directory.glob(pattern))
+
+def _is_temp_file(path: Path) -> bool:
+    """Retourne True pour les fichiers temporaires (verrous Office ou transferts partiels)."""
+    name = path.name
+    return name.startswith("~$") or name.startswith(".~lock") or name.endswith(".part")
+
+
+def get_latest_file(directory: Path, pattern: str) -> Optional[Path]:
+    """Retourne le fichier le plus récent (date extraite du nom puis mtime) pour le motif donné."""
+    files = [p for p in directory.glob(pattern) if p.is_file() and not _is_temp_file(p)]
     if not files:
         return None
-    
-    # On trie par date de modification (mtime)
-    # ou on peut essayer de parser la date dans le nom du fichier. 
-    # Prenons la date de modification pour être sûr (ou le tri par nom si c'est formaté).
-    # Le plus sûr pour "Stats_PVe_OFB au 02.03.2026.xlsx" ou "suivi_procedure_enq_judiciaire_20260423.ods"
-    # est souvent le mtime ou la logique métier. On prend mtime.
-    latest = max(files, key=lambda p: p.stat().st_mtime)
-    return latest
+    return max(files, key=lambda p: (_extract_date_from_filename(p.name), p.stat().st_mtime))
 
-def fetch_pve():
-    print(f"\n--- Récupération PVe ---")
+
+def _same_file(src: Path, dst: Path) -> bool:
+    """Vérifie si deux fichiers ont la même taille et la même date de modification (à 2 s près)."""
+    if not dst.is_file():
+        return False
+    try:
+        st_src = src.stat()
+        st_dst = dst.stat()
+    except OSError:
+        return False
+    return st_src.st_size == st_dst.st_size and abs(st_src.st_mtime - st_dst.st_mtime) < 2.0
+
+
+def _archive_file(path: Path, rel_path: Path, archive_session_dir: Path) -> None:
+    """Déplace un fichier remplacé vers l'archive horodatée de la session."""
+    if not path.exists():
+        return
+    dest = archive_session_dir / rel_path
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if dest.exists():
+            os.chmod(dest, stat.S_IWRITE)
+            dest.unlink()
+        shutil.move(str(path), str(dest))
+    except PermissionError as e:
+        print(f"\n[ERREUR] Impossible d'archiver '{path.name}' : {e}")
+        print("-> Le fichier est probablement ouvert dans QGIS ou un autre programme.")
+        raise
+
+
+def _try_restore_from_archives(rel_path: Path, remote_file: Path, dest_file: Path) -> bool:
+    """Tente de restaurer un fichier identique au serveur depuis les archives locales récentes."""
+    if not ARCHIVE_DIR.is_dir():
+        return False
+    archive_dirs = sorted(
+        (d for d in ARCHIVE_DIR.iterdir() if d.is_dir()),
+        key=lambda d: d.name,
+        reverse=True,
+    )
+    for arch_dir in archive_dirs:
+        candidate = arch_dir / rel_path
+        if _same_file(remote_file, candidate):
+            dest_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(candidate), str(dest_file))
+            return True
+    return False
+
+
+def sync_file(
+    remote_file: Path,
+    dest_file: Path,
+    archive_session_dir: Path,
+    obsolete_glob: Optional[str] = None,
+    verbose: bool = True,
+) -> str:
+    """Synchronise un fichier de manière différentielle et atomique.
+
+    Retourne l'état : 'unchanged', 'restored' ou 'copied'.
+    """
+    rel_path = dest_file.relative_to(LOCAL_SOURCES)
+    status = "unchanged"
+
+    if _same_file(remote_file, dest_file):
+        if verbose:
+            print(f"Déjà à jour : {dest_file.name}")
+    elif not dest_file.exists() and _try_restore_from_archives(rel_path, remote_file, dest_file):
+        status = "restored"
+        if verbose:
+            print(f"Restauré depuis l'archive locale : {dest_file.name}")
+    else:
+        dest_file.parent.mkdir(parents=True, exist_ok=True)
+        part_file = dest_file.with_name(dest_file.name + ".part")
+        if verbose:
+            print(f"Copie de : {remote_file.name}")
+        try:
+            shutil.copy2(remote_file, part_file)
+            if dest_file.exists():
+                _archive_file(dest_file, rel_path, archive_session_dir)
+            os.replace(part_file, dest_file)
+            status = "copied"
+        finally:
+            if part_file.exists():
+                try:
+                    part_file.unlink()
+                except OSError:
+                    pass
+
+    if obsolete_glob:
+        for existing in list(dest_file.parent.glob(obsolete_glob)):
+            if existing.is_file() and existing.name != dest_file.name and not _is_temp_file(existing):
+                obs_rel = existing.relative_to(LOCAL_SOURCES)
+                _archive_file(existing, obs_rel, archive_session_dir)
+                if verbose:
+                    print(f"Archivé (obsolète) : {existing.name}")
+
+    return status
+
+
+def sync_directory(remote_dir: Path, local_dir: Path, archive_session_dir: Path) -> bool:
+    """Synchronise un dossier SIG fichier par fichier (différentiel + restauration d'archive)."""
+    local_dir.mkdir(parents=True, exist_ok=True)
+    counts = {"copied": 0, "restored": 0, "unchanged": 0}
+    remote_rel_files: set[Path] = set()
+
+    for root_str, _, filenames in os.walk(remote_dir):
+        root_path = Path(root_str)
+        for fname in filenames:
+            src = root_path / fname
+            if _is_temp_file(src):
+                continue
+            rel_sub = src.relative_to(remote_dir)
+            remote_rel_files.add(rel_sub)
+            dst = local_dir / rel_sub
+            try:
+                st = sync_file(src, dst, archive_session_dir, verbose=False)
+                counts[st] += 1
+            except Exception as e:
+                print(f"[ERREUR] Échec synchronisation de {src} : {e}")
+                return False
+
+    # Archiver les fichiers locaux qui n'existent plus sur le serveur
+    for root_str, _, filenames in os.walk(local_dir):
+        root_path = Path(root_str)
+        for fname in filenames:
+            local_f = root_path / fname
+            if _is_temp_file(local_f):
+                continue
+            rel_sub = local_f.relative_to(local_dir)
+            if rel_sub not in remote_rel_files:
+                try:
+                    _archive_file(local_f, local_f.relative_to(LOCAL_SOURCES), archive_session_dir)
+                except Exception as e:
+                    print(f"[ERREUR] Impossible d'archiver le fichier obsolète {local_f} : {e}")
+                    return False
+
+    print(
+        f"Dossier SIG {remote_dir.name} : "
+        f"{counts['copied']} copié(s), {counts['restored']} restauré(s), {counts['unchanged']} déjà à jour."
+    )
+    return True
+
+
+def fetch_pve(archive_session_dir: Path) -> bool:
+    print("\n--- Récupération PVe ---")
     if not PVE_DIR.exists():
         print(f"Erreur : le dossier {PVE_DIR} est inaccessible.")
-        return
-    latest = get_latest_file(PVE_DIR, "Stats_PVe_OFB au *.xlsx")
-    if latest:
-        dest = LOCAL_SOURCES / latest.name
-        print(f"Copie de : {latest.name}")
-        LOCAL_SOURCES.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(latest, dest)
-    else:
-        print("Aucun fichier PVe trouvé.")
+        return False
+    latest = get_latest_file(PVE_DIR, "Stats_PVe_OFB*.xlsx")
+    if not latest:
+        print("Erreur : aucun fichier PVe trouvé.")
+        return False
+    try:
+        sync_file(
+            latest,
+            LOCAL_SOURCES / latest.name,
+            archive_session_dir,
+            obsolete_glob="Stats_PVe_OFB*.xlsx",
+        )
+        return True
+    except Exception as e:
+        print(f"[ERREUR] Échec récupération PVe : {e}")
+        return False
 
-def fetch_pej_pa():
-    print(f"\n--- Récupération PEJ et PA ---")
+
+def fetch_pej_pa(archive_session_dir: Path) -> bool:
+    print("\n--- Récupération PEJ et PA ---")
     if not PEJ_PA_DIR.exists():
         print(f"Erreur : le dossier {PEJ_PA_DIR} est inaccessible.")
-        return
-    
+        return False
+
+    ok = True
     # PEJ
     latest_pej = get_latest_file(PEJ_PA_DIR, "suivi_procedure_enq_judiciaire_*.ods")
     if latest_pej:
-        dest = LOCAL_SOURCES / latest_pej.name
-        print(f"Copie de : {latest_pej.name}")
-        LOCAL_SOURCES.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(latest_pej, dest)
+        try:
+            sync_file(
+                latest_pej,
+                LOCAL_SOURCES / latest_pej.name,
+                archive_session_dir,
+                obsolete_glob="suivi_procedure_enq_judiciaire_*.ods",
+            )
+        except Exception as e:
+            print(f"[ERREUR] Échec récupération PEJ : {e}")
+            ok = False
     else:
-        print("Aucun fichier PEJ trouvé.")
-        
+        print("Erreur : aucun fichier PEJ trouvé.")
+        ok = False
+
     # PA
     latest_pa = get_latest_file(PEJ_PA_DIR, "suivi_procedure_administrative_*.ods")
     if latest_pa:
-        dest = LOCAL_SOURCES / latest_pa.name
-        print(f"Copie de : {latest_pa.name}")
-        LOCAL_SOURCES.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(latest_pa, dest)
+        try:
+            sync_file(
+                latest_pa,
+                LOCAL_SOURCES / latest_pa.name,
+                archive_session_dir,
+                obsolete_glob="suivi_procedure_administrative_*.ods",
+            )
+        except Exception as e:
+            print(f"[ERREUR] Échec récupération PA : {e}")
+            ok = False
     else:
-        print("Aucun fichier PA trouvé.")
+        print("Erreur : aucun fichier PA trouvé.")
+        ok = False
 
-def remove_readonly(func, path, excinfo):
-    os.chmod(path, stat.S_IWRITE)
-    func(path)
+    return ok
 
-def fetch_sig():
-    print(f"\n--- Récupération données SIG (Points de contrôle) ---")
+
+def fetch_sig(archive_session_dir: Path) -> bool:
+    print("\n--- Récupération données SIG (Points de contrôle) ---")
     if not SIG_DIR.exists():
         print(f"Erreur : le dossier {SIG_DIR} est inaccessible.")
-        return
-    
-    # On cherche les dossiers points_de_ctrl_OSCEAN_*
-    sig_folders = [d for d in SIG_DIR.glob("points_de_ctrl_OSCEAN_*") if d.is_dir()]
+        return False
+
+    sig_folders = sorted(
+        (d for d in SIG_DIR.glob("points_de_ctrl_OSCEAN_*") if d.is_dir()),
+        key=lambda d: d.name,
+    )
     if not sig_folders:
-        print("Aucun dossier SIG trouvé.")
-        return
-    
+        print("Erreur : aucun dossier SIG trouvé.")
+        return False
+
+    ok = True
     for folder in sig_folders:
-        dest = LOCAL_SOURCES_SIG / folder.name
-        print(f"Copie du dossier SIG : {folder.name}")
-        if dest.exists():
-            shutil.rmtree(dest, onerror=remove_readonly)
-        shutil.copytree(folder, dest)
-        
-    # Copie du dossier point_infraction_PJ (GPKG localisés + CSV non localisés)
+        if not sync_directory(folder, LOCAL_SOURCES_SIG / folder.name, archive_session_dir):
+            ok = False
+
     pj_folder = SIG_DIR / "point_infraction_PJ"
     if pj_folder.exists() and pj_folder.is_dir():
-        dest = LOCAL_SOURCES_SIG / pj_folder.name
-        print(f"Copie du dossier SIG : {pj_folder.name}")
-        if dest.exists():
-            shutil.rmtree(dest, onerror=remove_readonly)
-        shutil.copytree(pj_folder, dest)
+        if not sync_directory(pj_folder, LOCAL_SOURCES_SIG / pj_folder.name, archive_session_dir):
+            ok = False
+
+    return ok
 
 
-def fetch_infrac_non_localises():
-    """Copie le CSV des infractions PEJ non localisées (infrac_FAITS_non_localises_*.csv)
+def fetch_infrac_non_localises(archive_session_dir: Path) -> bool:
+    """Copie le CSV national des infractions PEJ non localisées (infrac_FAITS_non_localises_*.csv)
     depuis le serveur vers data/sources/sig/point_infraction_PJ/.
-
-    Ce fichier recense les dossiers PEJ dont les faits n'ont pas pu être géolocalisés
-    dans OSCEAN (geometry vide). Il est utilisé pour comptabiliser de façon fiable
-    le nombre de PEJ sans commune dans le bilan.
+    Les fichiers régionaux (ex. infrac_DRO_FAITS_non_localises_*.csv) sont volontairement ignorés.
     """
-    print(f"\n--- Récupération des PEJ non localisées (CSV) ---")
+    print("\n--- Récupération des PEJ non localisées (CSV national) ---")
     pj_server = SIG_DIR / "point_infraction_PJ"
     if not pj_server.exists():
         print(f"Dossier point_infraction_PJ inaccessible sur le serveur : {pj_server}")
-        return
+        return False
 
     latest = get_latest_file(pj_server, "infrac_FAITS_non_localises_*.csv")
     if not latest:
-        print("Aucun fichier infrac_FAITS_non_localises_*.csv trouvé.")
-        return
+        print("Aucun fichier national infrac_FAITS_non_localises_*.csv trouvé (ignoré).")
+        return True
 
     dest_dir = LOCAL_SOURCES_SIG / "point_infraction_PJ"
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / latest.name
-    print(f"Copie de : {latest.name}")
-    shutil.copy2(latest, dest)
+    try:
+        sync_file(
+            latest,
+            dest_dir / latest.name,
+            archive_session_dir,
+            obsolete_glob="infrac_FAITS_non_localises_*.csv",
+        )
+        return True
+    except Exception as e:
+        print(f"[ERREUR] Échec récupération PEJ non localisées : {e}")
+        return False
+
 
 def main():
     print("Démarrage de la récupération automatique des sources...")
-    
+
     if MARKER_FILE.exists():
         try:
             MARKER_FILE.unlink()
         except OSError:
             pass
 
-    archive_existing_sources()
-    fetch_pve()
-    fetch_pej_pa()
-    fetch_sig()
-    fetch_infrac_non_localises()
-    
+    archive_session_dir = ARCHIVE_DIR / datetime.now().strftime("%Y%m%d_%H%M%S")
+
+    ok = True
+    ok = fetch_pve(archive_session_dir) and ok
+    ok = fetch_pej_pa(archive_session_dir) and ok
+    ok = fetch_sig(archive_session_dir) and ok
+    ok = fetch_infrac_non_localises(archive_session_dir) and ok
+
+    if not ok:
+        print("\n[ERREUR] La synchronisation est incomplète. Le marqueur de complétude n'a pas été posé.")
+        sys.exit(1)
+
     try:
         LOCAL_SOURCES.mkdir(parents=True, exist_ok=True)
         MARKER_FILE.write_text(datetime.now().isoformat(), encoding="utf-8")
-    except OSError:
-        pass
+    except OSError as e:
+        print(f"\n[ERREUR] Impossible d'écrire le marqueur {MARKER_FILE} : {e}")
+        sys.exit(1)
 
     print("\nTerminé avec succès.")
+
 
 if __name__ == "__main__":
     main()

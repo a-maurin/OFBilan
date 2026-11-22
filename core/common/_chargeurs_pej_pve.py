@@ -247,6 +247,42 @@ def _filter_pve_perimetre(
     return df
 
 
+def _extract_date_from_filename(name: str) -> tuple[int, int, int]:
+    """Extrait une date (AAAA, MM, JJ) d'un nom de fichier, ou (0, 0, 0) si absente."""
+    m_fr = re.search(r"(?<!\d)(\d{2})\.(\d{2})\.((?:19|20)\d{2})(?!\d)", name)
+    if m_fr:
+        day, month, year = int(m_fr.group(1)), int(m_fr.group(2)), int(m_fr.group(3))
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            return (year, month, day)
+    m_iso = re.search(r"(?<!\d)((?:19|20)\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)", name)
+    if m_iso:
+        return (int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+    return (0, 0, 0)
+
+
+def _is_temp_office_file(path: Path) -> bool:
+    """Retourne True pour les fichiers verrous temporaires Excel ou LibreOffice."""
+    return path.name.startswith("~$") or path.name.startswith(".~lock")
+
+
+def _select_latest_pve_file(
+    sources: Path,
+    exts: tuple[str, ...] = (".csv", ".ods", ".xlsx"),
+) -> Path:
+    """Retourne le fichier Stats_PVe_OFB le plus récent (date du nom puis mtime)."""
+    candidates: List[Path] = []
+    for ext in exts:
+        for p in sources.glob(f"Stats_PVe_OFB*{ext}"):
+            if p.is_file() and not _is_temp_office_file(p):
+                candidates.append(p)
+    if not candidates:
+        exts_lbl = ", ".join(f"*{e}" for e in exts)
+        raise FileNotFoundError(
+            f"Aucun fichier Stats_PVe_OFB ({exts_lbl}) trouvé dans {sources}."
+        )
+    return max(candidates, key=lambda p: (_extract_date_from_filename(p.name), p.stat().st_mtime))
+
+
 def load_pve(
     root: Path,
     echelle: Optional[str] = None,
@@ -271,14 +307,7 @@ def load_pve(
     if not sources.exists():
         raise FileNotFoundError(f"Le dossier sources n'existe pas : {sources}")
 
-    candidates: List[Path] = []
-    for ext in (".csv", ".ods", ".xlsx"):
-        candidates.extend(sources.glob(f"Stats_PVe_OFB*{ext}"))
-    if not candidates:
-        raise FileNotFoundError(
-            f"Aucun fichier Stats_PVe_OFB*.csv, *.ods ou *.xlsx trouvé dans {sources}."
-        )
-    path = max(candidates, key=lambda p: p.stat().st_mtime)
+    path = _select_latest_pve_file(sources)
 
     sig = cd._compute_files_signature([path])
     is_national_full = (echelle is None or str(echelle).lower() == "national") and (code is None or code == "FR") and date_deb is None and date_fin is None
@@ -921,10 +950,7 @@ def prepare_pve_communes_gpkg(root: Path) -> Path:
     """Prépare la couche géospatiale des PVe par commune et l'exporte en GPKG."""
     cd = _cd()
     sources = root / "data" / "sources"
-    candidates = list(sources.glob("Stats_PVe_OFB au *.xlsx"))
-    if not candidates:
-        raise FileNotFoundError("Aucun fichier Stats_PVe_OFB au *.xlsx trouvé dans data/sources")
-    pve_path = sorted(candidates)[-1]
+    pve_path = _select_latest_pve_file(sources, exts=(".xlsx",))
 
     df_pve = pd.read_excel(pve_path, dtype=str)
     insee_col = next((c for c in df_pve.columns if "insee" in str(c).lower()), None)
