@@ -120,3 +120,46 @@ def test_build_filtered_glossary_rows_filters_expected_ids() -> None:
     )
     labels = [row[0] for row in rows[1:]]
     assert labels == ["OSCEAN", "DC", "PA", "PNF"]
+
+
+def test_build_sec22_vars_prefers_tab_resultats_controles() -> None:
+    """Vérifie la cohérence des totaux entre texte auto (sec22) et tableau consolidé."""
+    from types import SimpleNamespace
+    import pandas as pd
+    from core.engine.commentaires_auto import _build_sec22_vars
+
+    ctx = SimpleNamespace(
+        nb_localisations=510,
+        tab_resultats=pd.DataFrame([
+            {"resultat": "Conforme", "nb": 386},
+            {"resultat": "Infraction", "nb": 88},
+            {"resultat": "Manquement", "nb": 36},
+        ]),
+        tab_resultats_controles=pd.DataFrame([
+            {"resultat": "Conforme", "nb": 380},
+            {"resultat": "Non-conforme", "nb": 127},
+            {"resultat": "    Dont infraction", "nb": 91},
+            {"resultat": "    Dont manquement", "nb": 39},
+            {"resultat": "En attente / Sans suite", "nb": 3},
+        ]),
+    )
+    vals = _build_sec22_vars(ctx)
+    assert vals is not None
+    assert vals["nc_n_val"] == 127
+    assert vals["inf_n_label"] == "91 infractions"
+    assert vals["man_n_label"] == "39 manquements"
+
+
+def test_filter_sources_meta_for_period_keeps_matching_years() -> None:
+    """Vérifie le filtrage par année des fichiers sources en annexe."""
+    from datetime import datetime
+    from core.engine.sections_profil import _filter_sources_meta_for_period
+
+    sources = [
+        {"nom": "oscean_2025.xlsx", "taille": "1 Mo", "date": "01/01/2026", "empreinte": "aaa"},
+        {"nom": "oscean_2026.xlsx", "taille": "1 Mo", "date": "01/06/2026", "empreinte": "bbb"},
+        {"nom": "sig/departements.gpkg", "taille": "2 Mo", "date": "01/01/2025", "empreinte": "ccc"},
+    ]
+    kept = _filter_sources_meta_for_period(sources, datetime(2026, 1, 1), datetime(2026, 12, 31))
+    names = [s["nom"] for s in kept]
+    assert names == ["oscean_2026.xlsx", "sig/departements.gpkg"]

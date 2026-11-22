@@ -139,8 +139,8 @@ class PdfContext:
                     if self.map_id not in cartes_cfg:
                         import logging
                         logging.warning("Fail-Fast Warning: map_id '%s' absent de profils_cartes.yaml", self.map_id)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logging.getLogger(__name__).warning("Repli sur exception (%s:%d) : %s", __name__, 142, exc)
 
     def safe_df(self, name: str) -> pd.DataFrame:
         """Retourne le DataFrame correspondant au nom d'attribut s'il existe et est non-Nul, sinon un DataFrame vide."""

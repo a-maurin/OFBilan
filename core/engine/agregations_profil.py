@@ -108,8 +108,8 @@ def _build_global_proc_detail(
         try:
             dt_s = pd.to_datetime(out["date"], errors="coerce")
             out["date"] = dt_s.dt.strftime("%d/%m/%Y").fillna("n.d.")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Repli sur exception (%s:%d) : %s", __name__, 111, exc)
             
     # Pyarrow safe replace for thematic labels
     if not out.empty and "thematique" in out.columns:

@@ -213,3 +213,51 @@ def test_generate_synthese_brochure_pdf_with_results(tmp_path):
     assert "Totaux répressifs" not in text
     assert "source OFB" not in text
     assert "Total" in text
+
+
+def test_generate_synthese_brochure_pdf_with_map_stays_two_pages(tmp_path):
+    """Vérifie qu'une brochure avec carte en page 1 ne déborde pas sur une 3e page."""
+    from PIL import Image
+    from pypdf import PdfReader
+    from core.engine.generation_pdf_synthese_brochure import generate_synthese_brochure_pdf_report
+
+    map_file = tmp_path / "carte_global_resultats.png"
+    Image.new("RGB", (1753, 1240), color=(230, 240, 250)).save(map_file)
+
+    profile = {
+        "id": "global",
+        "label": "Bilan global",
+        "title_label": "Bilan global",
+        "cartographie": {"fichiers": ["carte_global_resultats.png"]},
+    }
+    results = {
+        "nb_localisations": 220,
+        "nb_operations_controle": 214,
+        "nb_pej": 44,
+        "nb_pa": 2,
+        "nb_pve": 58,
+        "tab_resultats": pd.DataFrame([
+            {"resultat": "Conforme", "nb": 152},
+            {"resultat": "Non-conforme", "nb": 67},
+            {"resultat": "En attente", "nb": 1},
+        ]),
+        "agg_theme": pd.DataFrame([
+            {"theme": "Chasse", "nb_total": 80},
+            {"theme": "Pêche", "nb_total": 51},
+        ]),
+    }
+    generate_synthese_brochure_pdf_report(
+        tmp_path,
+        profile=profile,
+        date_deb="2026-01-01",
+        date_fin="2026-11-13",
+        echelle="bmi",
+        code="BMI-SO",
+        output_filename="bilan_global_BMI-SO_brochure.pdf",
+        cartes=True,
+        results=results,
+    )
+    pdfs = list(tmp_path.glob("*.pdf"))
+    assert len(pdfs) == 1
+    reader = PdfReader(str(pdfs[0]))
+    assert len(reader.pages) == 2

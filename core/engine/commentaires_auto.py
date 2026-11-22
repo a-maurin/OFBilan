@@ -145,26 +145,40 @@ def _build_sec21_vars(ctx: Any) -> dict[str, Any] | None:
 
 
 def _build_sec22_vars(ctx: Any) -> dict[str, Any] | None:
-    df = getattr(ctx, "tab_resultats", None)
+    df_ctrl = getattr(ctx, "tab_resultats_controles", None)
+    df_raw = getattr(ctx, "tab_resultats", None)
+    use_ctrl = df_ctrl is not None and not df_ctrl.empty and "resultat" in df_ctrl.columns
+    df = df_ctrl if use_ctrl else df_raw
     if df is None or df.empty:
         return None
     col_nb = _get_nb_col(df, ["nb_localisations", "nb", "nb_total"])
     if not col_nb:
         return None
-    total = getattr(ctx, "nb_localisations", 0)
-    if total <= 0:
-        total = int(df[col_nb].astype(float).sum())
-    if total <= 0:
-        return None
-    
-    nc_row = df[df["resultat"].astype(str).str.contains("Non-conforme|non_conforme|Infraction|Manquement", case=False, na=False)]
+    res_clean = df["resultat"].astype(str).str.strip().str.lower()
+    if use_ctrl:
+        total = getattr(ctx, "nb_localisations", 0)
+        if total <= 0:
+            total = int(df.loc[~res_clean.str.startswith("dont "), col_nb].astype(float).sum())
+        if total <= 0:
+            return None
+        nc_row = df[res_clean.isin(["non-conforme", "non_conforme", "non conforme"])]
+        if nc_row.empty:
+            nc_row = df[res_clean.str.contains("non-conforme|non_conforme", regex=True, na=False)]
+    else:
+        total = getattr(ctx, "nb_localisations", 0)
+        if total <= 0:
+            total = int(df[col_nb].astype(float).sum())
+        if total <= 0:
+            return None
+        nc_row = df[res_clean.str.contains("non-conforme|non_conforme|infraction|manquement", regex=True, na=False)]
+
     nc_n = int(nc_row[col_nb].sum()) if not nc_row.empty else 0
     if nc_n <= 0:
         return None
-    
+
     nc_pct_v = (nc_n / total) * 100
-    inf_row = df[df["resultat"].astype(str).str.contains("Infraction", case=False, na=False)]
-    man_row = df[df["resultat"].astype(str).str.contains("Manquement", case=False, na=False)]
+    inf_row = df[res_clean.str.contains("infraction", regex=False, na=False)]
+    man_row = df[res_clean.str.contains("manquement", regex=False, na=False)]
     inf_n = int(inf_row[col_nb].sum()) if not inf_row.empty else 0
     man_n = int(man_row[col_nb].sum()) if not man_row.empty else 0
 

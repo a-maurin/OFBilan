@@ -19,6 +19,7 @@
 #
 """Gestion de la persistance des paramètres utilisateur du plugin OFBilan."""
 
+import logging
 import os
 import json
 from pathlib import Path
@@ -87,8 +88,8 @@ def get_settings_file_path() -> Path:
 
     try:
         base_dir.mkdir(parents=True, exist_ok=True)
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Repli sur exception (%s:%d) : %s", __name__, 90, exc)
 
     return target_file
 
@@ -140,4 +141,4 @@ def sauvegarder_parametres(nouveaux_parametres: Dict[str, Any]) -> None:
 
 
 # Alias pour la compatibilité avec d'autres modules
-charger_parametres = lire_parametres
+charger_parametres = lire_parametres

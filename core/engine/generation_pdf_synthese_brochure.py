@@ -82,6 +82,31 @@ from core.engine.brochure_charte import (
     encadre_section,  # Crée un conteneur encadré avec titre et coins arrondis
     kpi_encadre,  # Crée un encadré pour afficher un chiffre clé (ex: Nombre de contrôles)
 )
+
+from core.common.brochure_widgets import (
+    BrochureBadgesSuites,
+    BrochureResultatPastilles,
+    _build_categories_chasse_controles_table_brochure,
+    _build_hierarchical_categories_chasse_table_brochure,
+    _build_matrice_themes_table,
+    _build_matrice_themes_table_srp,
+    _build_procedures_table_brochure,
+    _build_pve_natinf_table_brochure,
+    _build_themes_table_brochure,
+    _build_treemap_placeholder_banner,
+    _format_pve_natinf_code,
+    _format_pve_natinf_label,
+    _format_pve_natinf_libelle,
+    _image_fit,
+    _theme_pct_strings_brochure,
+    _truncate_theme,
+)
+from core.engine._brochure_srp_r27 import (
+    _build_evolution_chart_srp_r27,
+    _generate_srp_r27_brochure_pdf,
+    _load_annuaire_contact,
+)
+
 from core.common.bilan_config import BilanConfig, resolve_perimetre_kwargs  # Configuration des bilans
 from core.engine.generation_pdf_synthese import (
     PROFILE_ID,
@@ -157,15 +182,6 @@ _COL_LEFT_RATIO = 0.58  # Largeur relative par défaut de la colonne de gauche (
 # FONCTIONS UTILITAIRES DE PRÉPARATION DES TEXTES ET REGROUPEMENT DE DONNÉES
 # ========================================================================================
 
-def _truncate_theme(label: str, max_len: int = 34) -> str:
-    """Raccourcit un nom de thématique trop long en ajoutant des points de suspension (...).
-
-    Évite que le texte ne déborde des cellules des tableaux du PDF.
-    """
-    txt = str(label or "").strip()
-    if len(txt) <= max_len:
-        return txt
-    return txt[: max_len - 1].rstrip() + "…"
 
 
 def _rollup_usager_types(
@@ -511,1003 +527,62 @@ def _brochure_usager_figure_scale(n_rows: int) -> float:
     return min(0.52, max(0.32, 0.30 + 0.028 * n))
 
 
-def _format_pve_natinf_label(row: pd.Series) -> str:
-    """Formate le libellé d'une infraction NATINF (ex: '2548 – Chasse sans permis')."""
-    libelle = str(row.get("libelle_natinf") or row.get("LIBELLE_NATINF") or "").strip()
-    code = str(row.get("numero_natinf") or row.get("natinf") or "").strip()
-    if libelle:
-        if libelle.isupper():
-            libelle = libelle[0].upper() + libelle[1:].lower()
-            for acr in ("OFB", "SDGC", "PVe", "PEJ", "PA", "SNC", "CSD", "ZPS", "ZSC", "PPRN", "PLU"):
-                libelle = re.sub(rf"\b{re.escape(acr.lower())}\b", acr, libelle, flags=re.IGNORECASE)
-        return f"{code} – {libelle}" if code else libelle
-    return code or "—"
 
 
-def _format_pve_natinf_libelle(row: pd.Series) -> str:
-    """Formate le libellé de l'infraction NATINF en minuscules/sentence case."""
-    libelle = str(row.get("libelle_natinf") or row.get("LIBELLE_NATINF") or "").strip()
-    if libelle:
-        if libelle.isupper():
-            libelle = libelle[0].upper() + libelle[1:].lower()
-            for acr in ("OFB", "SDGC", "PVe", "PEJ", "PA", "SNC", "CSD", "ZPS", "ZSC", "PPRN", "PLU"):
-                libelle = re.sub(rf"\b{re.escape(acr.lower())}\b", acr, libelle, flags=re.IGNORECASE)
-        return libelle
-    return "—"
 
 
-def _format_pve_natinf_code(row: pd.Series) -> str:
-    """Extrait le code ou numéro NATINF de l'infraction."""
-    code = str(row.get("numero_natinf") or row.get("natinf") or "").strip()
-    return code or "—"
 
 
 # ========================================================================================
 # FONCTIONS DE CONSTRUCTION DES TABLEAUX STYLISÉS DE LA BROCHURE
 # ========================================================================================
 
-def _build_pve_natinf_table_brochure(
-    pve_natinf: pd.DataFrame | None, inner_w: float, *, max_rows: int, palette: dict | None = None, styles: dict | None = None
-) -> Table:
-    """Génère le tableau des infractions PV/E les plus fréquentes (N° NATINF, Libellé et volumes)."""
-    col_widths = col_widths_from_fracs(inner_w, _BROCHURE_PVE_NATINF_COL_FRACS)
-    cap = max(1, min(int(max_rows), _BROCHURE_MAX_PVE_NATINF))
-    rows: list[list[Any]] = []
-    pal = palette or {}
-    sty = styles or {}
-    clr_text = rl_colors.HexColor(pal.get("texte_principal", "#1F2937"))
-    fs = float(sty.get("pve_table_font_size", 7.2))
-    ld = fs * (8.8 / 7.2)
-    p_style_code = ParagraphStyle(
-        "BrochurePveCode",
-        fontName=FONT_FAMILY,
-        fontSize=fs,
-        leading=ld,
-        textColor=clr_text,
-        alignment=TA_LEFT,
-    )
-    p_style_desc = ParagraphStyle(
-        "BrochurePveDesc",
-        fontName=FONT_FAMILY,
-        fontSize=fs,
-        leading=ld,
-        textColor=clr_text,
-        alignment=TA_LEFT,
-    )
-    p_style_num = ParagraphStyle(
-        "BrochurePveNum",
-        fontName=FONT_FAMILY,
-        fontSize=fs,
-        leading=ld,
-        textColor=clr_text,
-        alignment=TA_RIGHT,
-    )
-    if pve_natinf is not None and not pve_natinf.empty:
-        for _, row in pve_natinf.head(cap).iterrows():
-            code_text = _format_pve_natinf_code(row)
-            libelle_text = _format_pve_natinf_libelle(row)
-            rows.append(
-                [
-                    Paragraph(code_text, p_style_code),
-                    Paragraph(libelle_text, p_style_desc),
-                    Paragraph(str(int(row["nb"])), p_style_num),
-                ]
-            )
-    else:
-        rows.append([Paragraph("—", p_style_code), Paragraph("—", p_style_desc), Paragraph("0", p_style_num)])
-    return brochure_table(
-        rows,
-        col_widths=col_widths,
-        col_aligns=["LEFT", "LEFT", "RIGHT"],
-        split_by_row=False,
-        header_row=False,
-    )
 
 
-def _build_procedures_table_brochure(
-    proc_theme: pd.DataFrame | None, inner_w: float, *, max_rows: int, palette: dict | None = None, styles: dict | None = None
-) -> Table:
-    """Génère le tableau synthétique des procédures administratives (PA) et judiciaires (PEJ) par thème."""
-    cap = max(1, min(int(max_rows), _BROCHURE_MAX_PROC_THEMES))
-    rows: list[list[Any]] = []
-    pal = palette or {}
-    sty = styles or {}
-    clr_text = rl_colors.HexColor(pal.get("texte_principal", "#1F2937"))
-    fs = float(sty.get("procedures_table_font_size", 7.5))
-    ld = fs * (9.0 / 7.5)
-    p_style = ParagraphStyle(
-        "BrochureProcTheme",
-        fontName=FONT_FAMILY,
-        fontSize=fs,
-        leading=ld,
-        textColor=clr_text,
-    )
-    p_style_num = ParagraphStyle(
-        "BrochureProcNum",
-        fontName=FONT_FAMILY,
-        fontSize=fs,
-        leading=ld,
-        textColor=clr_text,
-        alignment=TA_RIGHT,
-    )
-    if proc_theme is not None and not proc_theme.empty:
-        valid_proc = proc_theme.copy()
-        if "nb_pej" in valid_proc.columns and "nb_pa" in valid_proc.columns:
-            valid_proc = valid_proc[(valid_proc["nb_pej"] > 0) | (valid_proc["nb_pa"] > 0)]
-        for _, row in valid_proc.head(cap).iterrows():
-            theme_text = str(row.get("theme", "")).strip()
-            rows.append(
-                [
-                    Paragraph(theme_text, p_style),
-                    Paragraph(str(int(row.get("nb_pej", 0))), p_style_num),
-                    Paragraph(str(int(row.get("nb_pa", 0))), p_style_num),
-                ]
-            )
-    if not rows:
-        rows.append(["—", Paragraph("0", p_style_num), Paragraph("0", p_style_num)])
-    return brochure_table(
-        rows,
-        col_widths=col_widths_from_fracs(inner_w, _BROCHURE_PROC_COL_FRACS),
-        col_aligns=["LEFT", "RIGHT", "RIGHT"],
-        split_by_row=False,
-        header_row=False,
-    )
 
 
-def _build_themes_table_brochure(
-    labels: list[str],
-    values: list[int],
-    inner_w: float,
-    *,
-    total_value: int,
-    palette: dict | None = None,
-) -> Table:
-    """Génère un tableau par thématiques avec les valeurs brutes et les pourcentages calculés."""
-    pal = palette or {}
-    rows: list[list[Any]] = []
-    p_style = ParagraphStyle(
-        "BrochurePage1Theme",
-        fontName=FONT_FAMILY,
-        fontSize=7.6,
-        leading=9.0,
-        textColor=rl_colors.HexColor(pal.get("texte_principal", "#1F2937")),
-    )
-    for lb, v, pct in zip(labels, values, _theme_pct_strings_brochure(values, total_value=total_value)):
-        rows.append([Paragraph(str(lb).strip(), p_style), str(int(v)), pct])
-    return brochure_table(
-        rows,
-        col_widths=col_widths_from_fracs(inner_w, _BROCHURE_THEME_COL_FRACS),
-        col_aligns=["LEFT", "RIGHT", "RIGHT"],
-        split_by_row=False,
-        header_row=False,
-    )
 
 
-def _theme_pct_strings_brochure(values: list[int], *, total_value: int) -> list[str]:
-    """Formate une liste de valeurs numériques en chaînes de pourcentages (ex: '25 %')."""
-    return [
-        format_pct_int_from_rate((int(value) / int(total_value)) if total_value > 0 else None)
-        for value in values
-    ]
 
 
-def _build_categories_chasse_controles_table_brochure(
-    df_cat: pd.DataFrame | None,
-    inner_w: float,
-    *,
-    font_size: float = 9.0,
-    palette: dict | None = None,
-) -> Table:
-    """Génère le tableau d'activité par catégories de chasse (Agrainage, Sécurité, Autres)."""
-    pal = palette or {}
-    rows: list[list[Any]] = []
-    fs = float(font_size)
-    leading = max(fs + 3.0, fs * 1.33)
-    clr_text = rl_colors.HexColor(pal.get("texte_principal", "#1F2937"))
-    p_style = ParagraphStyle(
-        "BrochureCatChasseCtrl",
-        fontName=FONT_FAMILY,
-        fontSize=fs,
-        leading=leading,
-        textColor=clr_text,
-    )
-    p_style_num = ParagraphStyle(
-        "BrochureCatChasseNum",
-        fontName=FONT_FAMILY,
-        fontSize=fs,
-        leading=leading,
-        textColor=clr_text,
-        alignment=TA_RIGHT,
-    )
-    if df_cat is not None and not df_cat.empty:
-        for _, r in df_cat.iterrows():
-            lbl = str(r.get("libelle", r.get("categorie", "")))
-            tot = int(r.get("total", 0))
-            t_nc = r.get("taux_non_conforme", 0.0)
-            rows.append([
-                Paragraph(lbl, p_style),
-                Paragraph(str(tot), p_style_num),
-                Paragraph(f"{t_nc} %", p_style_num),
-            ])
-    if not rows:
-        rows.append(["—", Paragraph("0", p_style_num), Paragraph("n.d.", p_style_num)])
-    return brochure_table(
-        rows,
-        col_widths=col_widths_from_fracs(inner_w, _BROCHURE_THEME_COL_FRACS),
-        col_aligns=["LEFT", "RIGHT", "RIGHT"],
-        split_by_row=False,
-        header_row=False,
-    )
 
 
-def _build_hierarchical_categories_chasse_table_brochure(
-    df_cat_inf: pd.DataFrame | None,
-    inner_w: float,
-    palette: dict | None = None,
-    styles: dict | None = None,
-) -> Table:
-    """Génère le tableau hiérarchique des infractions par catégorie de chasse avec sous-lignes PEJ et PVe."""
-    rows: list[list[Any]] = []
-    pal = palette or {}
-    sty = styles or {}
-    clr_cat = rl_colors.HexColor(pal.get("titre_accent", "#003366"))
-    clr_sub = rl_colors.HexColor(pal.get("texte_secondaire", "#4B5563"))
-    fs_cat = float(sty.get("hierarchie_cat_font_size", 7.2))
-    fs_sub = float(sty.get("hierarchie_sub_font_size", 6.8))
-    p_style_cat = ParagraphStyle(
-        "BrochureHierCat",
-        fontName=FONT_FAMILY,
-        fontSize=fs_cat,
-        leading=fs_cat * (8.6 / 7.2),
-        textColor=clr_cat,
-    )
-    p_style_sub = ParagraphStyle(
-        "BrochureHierSub",
-        fontName=FONT_FAMILY,
-        fontSize=fs_sub,
-        leading=fs_sub * (8.2 / 6.8),
-        textColor=clr_sub,
-    )
-    p_style_num_bold = ParagraphStyle(
-        "BrochureHierNumBold",
-        fontName=FONT_FAMILY,
-        fontSize=fs_cat,
-        leading=fs_cat * (8.6 / 7.2),
-        textColor=clr_cat,
-        alignment=TA_RIGHT,
-    )
-    p_style_num = ParagraphStyle(
-        "BrochureHierNum",
-        fontName=FONT_FAMILY,
-        fontSize=fs_sub,
-        leading=fs_sub * (8.2 / 6.8),
-        textColor=clr_sub,
-        alignment=TA_RIGHT,
-    )
-    col_w = col_widths_from_fracs(inner_w, [0.64, 0.18, 0.18])
-
-    tot_all = 0
-    if df_cat_inf is not None and not df_cat_inf.empty:
-        tot_all = int(df_cat_inf["total"].sum()) if "total" in df_cat_inf.columns else 0
-
-    if df_cat_inf is not None and not df_cat_inf.empty:
-        for _, r in df_cat_inf.iterrows():
-            lbl = str(r.get("libelle", r.get("categorie", "")))
-            tot_cat = int(r.get("total", 0))
-            pct_cat = r.get("pct", 0.0)
-            pv = int(r.get("nb_pve", 0))
-            pj = int(r.get("nb_pej", 0))
-            pct_pv = round((pv / tot_all) * 100, 1) if tot_all > 0 else 0.0
-            pct_pj = round((pj / tot_all) * 100, 1) if tot_all > 0 else 0.0
-
-            rows.append([
-                Paragraph(f"<b>{lbl}</b>", p_style_cat),
-                Paragraph(f"<b>{tot_cat}</b>", p_style_num_bold),
-                Paragraph(f"<b>{pct_cat} %</b>", p_style_num_bold),
-            ])
-            rows.append([
-                Paragraph("&nbsp;&nbsp;&nbsp;&nbsp;Procès-verbaux électroniques (PVe)", p_style_sub),
-                Paragraph(str(pv), p_style_num),
-                Paragraph(f"{pct_pv} %", p_style_num),
-            ])
-            rows.append([
-                Paragraph("&nbsp;&nbsp;&nbsp;&nbsp;Procédures d'enquête judiciaire (PEJ)", p_style_sub),
-                Paragraph(str(pj), p_style_num),
-                Paragraph(f"{pct_pj} %", p_style_num),
-            ])
-
-    if not rows:
-        rows.append(["—", Paragraph("0", p_style_num), Paragraph("0 %", p_style_num)])
-
-    return brochure_table(
-        rows,
-        col_widths=col_w,
-        col_aligns=["LEFT", "RIGHT", "RIGHT"],
-        split_by_row=False,
-        header_row=False,
-    )
 
 
-def _build_treemap_placeholder_banner(builder: PDFReportBuilder, outer_w: float, *, palette: dict | None = None, styles: dict | None = None):
-    """Crée un encadré d'attente (placeholder) pour le futur graphique de temps passé par thématique."""
-    inner_w = encadre_inner_width(outer_w, pad_pt=_PAD_STD_PT)
-    pal = palette or {}
-    sty = styles or {}
-    clr_text = rl_colors.HexColor(pal.get("texte_secondaire", "#4B5563"))
-    clr_bg = rl_colors.HexColor(pal.get("encadre_fond", "#F3F4F6"))
-    clr_box = rl_colors.HexColor(pal.get("encadre_bordure", "#D1D5DB"))
-    fs = float(sty.get("placeholder_font_size", 8.5))
-    p_style = ParagraphStyle(
-        "BrochureTreemapPlaceholder",
-        parent=builder.styles["BodyText"],
-        fontName=builder.styles["BodyText"].fontName,
-        fontSize=fs,
-        leading=fs * (11.0 / 8.5),
-        textColor=clr_text,
-        alignment=1,
-    )
-    p = Paragraph("<i>treemap temps par thématique en attente d'implémentation</i>", p_style)
-    body_tbl = Table([[p]], colWidths=[inner_w])
-    body_tbl.setStyle(
-        TableStyle([
-            ("BACKGROUND", (0, 0), (-1, -1), clr_bg),
-            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("TOPPADDING", (0, 0), (-1, -1), 8),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-            ("LEFTPADDING", (0, 0), (-1, -1), 6),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-            ("BOX", (0, 0), (-1, -1), 0.5, clr_box),
-        ])
-    )
-    return encadre_section(
-        outer_w,
-        "Temps passé par thèmes du plan de contrôle",
-        [body_tbl],
-        builder.styles,
-    )
 
 
-def _build_matrice_themes_table(
-    proc_theme: pd.DataFrame | None,
-    inner_w: float,
-) -> Table:
-    """Construit la matrice croisée montrant la ventilation PA / PJ / PVe pour chaque thématique du plan de contrôle."""
-    if proc_theme is None or proc_theme.empty:
-        return brochure_table(
-            [["Thématiques du plan de contrôle", "PA", "PJ", "PVe"], ["Aucune donnée de procédure", "0", "0", "0"]],
-            col_widths=col_widths_from_fracs(inner_w, [0.55, 0.15, 0.15, 0.15]),
-            col_aligns=["LEFT", "RIGHT", "RIGHT", "RIGHT"],
-            header_row=True,
-        )
-
-    df = proc_theme.copy()
-    for col in ("nb_pa", "nb_pej", "nb_pve"):
-        if col not in df.columns:
-            df[col] = 0
-        df[col] = df[col].fillna(0).astype(int)
-
-    if "nb_total" in df.columns:
-        df["nb_total_calc"] = df["nb_total"].astype(int)
-    else:
-        df["nb_total_calc"] = df["nb_pa"] + df["nb_pej"] + df["nb_pve"]
-
-    df = df[df["nb_total_calc"] >= 1]
-
-    if df.empty:
-        return brochure_table(
-            [["Thématiques du plan de contrôle", "PA", "PJ", "PVe"], ["Aucune procédure enregistrée", "0", "0", "0"]],
-            col_widths=col_widths_from_fracs(inner_w, [0.55, 0.15, 0.15, 0.15]),
-            col_aligns=["LEFT", "RIGHT", "RIGHT", "RIGHT"],
-            header_row=True,
-        )
-
-    df = df.sort_values(by="nb_total_calc", ascending=False)
-
-    col_fracs = [0.55, 0.15, 0.15, 0.15]
-    col_widths = col_widths_from_fracs(inner_w, col_fracs)
-    col_aligns = ["LEFT", "RIGHT", "RIGHT", "RIGHT"]
-
-    rows: list[list[str]] = [["Thématiques du plan de contrôle", "PA", "PJ", "PVe"]]
-
-    theme_col = "theme" if "theme" in df.columns else df.columns[0]
-    for _, r in df.iterrows():
-        label = _truncate_theme(str(r.get(theme_col, "")), max_len=36)
-        pa_val = str(int(r.get("nb_pa", 0)))
-        pej_val = str(int(r.get("nb_pej", 0)))
-        pve_val = str(int(r.get("nb_pve", 0)))
-        rows.append([label, pa_val, pej_val, pve_val])
-
-    return brochure_table(
-        rows,
-        col_widths=col_widths,
-        col_aligns=col_aligns,
-        split_by_row=False,
-        header_row=True,
-    )
 
 
 # ========================================================================================
 # CLASSES DE DESSIN VECTORIEL SUR MESURE (FLOWABLES REPORTLAB)
 # ========================================================================================
 
-class BrochureResultatPastilles(Flowable):
-    """Élément graphique vectoriel affichant 3 pastilles colorées pour les taux de conformité.
-
-    - Vert : Conformes (%)
-    - Violet : Manquements (%)
-    - Rouge : Infractions (%)
-    """
-    def __init__(self, width: float, n_ops: int, pct_conf: int, pct_manq: int, pct_inf: int, *, palette: dict | None = None, styles: dict | None = None):
-        super().__init__()
-        self.width = float(width)
-        self.n_ops = int(n_ops)
-        self.pct_conf = int(pct_conf)
-        self.pct_manq = int(pct_manq)
-        self.pct_inf = int(pct_inf)
-        self.palette = palette or {}
-        self.styles = styles or {}
-        self.height = 70.0
-
-    def draw(self):
-        """Dessine les cercles et textes vectoriels directement sur le canevas PDF."""
-        canv = self.canv
-        w = self.width
-        pal = self.palette
-        sty = self.styles
-        clr_dark = rl_colors.HexColor(pal.get("pastille_texte_bordure", "#1E293B"))
-        clr_conf = rl_colors.HexColor(pal.get("pastille_conforme", "#70C157"))
-        clr_manq = rl_colors.HexColor(pal.get("pastille_manquement", "#8B5CF6"))
-        clr_inf = rl_colors.HexColor(pal.get("pastille_infraction", "#EF4444"))
-        fs_title = float(sty.get("pastille_title_font_size", 10.0))
-        fs_pct = float(sty.get("pastille_pct_font_size", 10.0))
-        fs_lbl = float(sty.get("pastille_label_font_size", 7.5))
-
-        canv.saveState()
-        canv.setFont("Helvetica-Bold", fs_title)
-        canv.setFillColor(clr_dark)
-        canv.drawCentredString(w / 2.0, self.height - 5, f"{self.n_ops} OPERATIONS DE CONTROLES")
-
-        cx_list = [w * 0.20, w * 0.50, w * 0.80]
-        cy = 30.0
-        r = 18.0
-
-        pastilles = [
-            (self.pct_conf, "CONFORMES", clr_conf),
-            (self.pct_manq, "MANQUEMENTS", clr_manq),
-            (self.pct_inf, "INFRACTIONS", clr_inf),
-        ]
-
-        for (pct, label, color), cx in zip(pastilles, cx_list):
-            canv.setFillColor(color)
-            canv.setStrokeColor(clr_dark)
-            canv.setLineWidth(1.5)
-            canv.circle(cx, cy, r, fill=1, stroke=1)
-
-            canv.setFont("Helvetica-Bold", fs_pct)
-            canv.setFillColor(clr_dark if color == clr_conf else rl_colors.white)
-            canv.drawCentredString(cx, cy - 3.5, f"{pct} %")
-
-            canv.setFont("Helvetica-Bold", fs_lbl)
-            canv.setFillColor(clr_dark)
-            canv.drawCentredString(cx, cy - r - 10, label)
-
-        canv.restoreState()
 
 
-class BrochureBadgesSuites(Flowable):
-    """Élément graphique vectoriel affichant les badges rectangulaires des suites administratives et judiciaires."""
-    def __init__(self, width: float, nb_pa: int, nb_pve: int, nb_pej: int, *, palette: dict | None = None, styles: dict | None = None):
-        super().__init__()
-        self.width = float(width)
-        self.nb_pa = int(nb_pa)
-        self.nb_pve = int(nb_pve)
-        self.nb_pej = int(nb_pej)
-        self.palette = palette or {}
-        self.styles = styles or {}
-        self.height = 100.0
-
-    def draw(self):
-        """Dessine les badges de comptage des procédures."""
-        canv = self.canv
-        w = self.width
-        pal = self.palette
-        sty = self.styles
-        clr_dark = rl_colors.HexColor(pal.get("pastille_texte_bordure", "#1E293B"))
-        clr_sub = rl_colors.HexColor(pal.get("badge_sous_titre", "#475569"))
-        clr_bg = rl_colors.HexColor(pal.get("badge_fond", "#E2E8F0"))
-        clr_val = rl_colors.HexColor(pal.get("badge_valeur", "#0284C7"))
-        fs_title = float(sty.get("badge_title_font_size", 9.5))
-        fs_sub = float(sty.get("badge_subtitle_font_size", 7.5))
-        fs_val = float(sty.get("badge_value_font_size", 17.0))
-        fs_lbl = float(sty.get("badge_label_font_size", 7.0))
-
-        canv.saveState()
-
-        canv.setFont("Helvetica-Bold", fs_title)
-        canv.setFillColor(clr_dark)
-        canv.drawCentredString(w / 2.0, self.height - 11, "SUITES DONNEES AUX SITUATIONS NON CONFORMES")
-        canv.setFont("Helvetica", fs_sub)
-        canv.setFillColor(clr_sub)
-        canv.drawCentredString(w / 2.0, self.height - 21, "(Contrôles administratifs + saisines judiciaires)")
-
-        # Calcul de la largeur de chaque badge (3 badges répartis équitablement)
-        card_w = (w - 16) / 3.0
-        card_h = 65.0
-        card_y = 5.0
-
-        # Données des 3 types de suites aux contrôles
-        badges = [
-            (self.nb_pa, ["Procédures", "administratives"]),
-            (self.nb_pve, ["Procédures", "d'amende", "forfaitaire", "(PVe)"]),
-            (self.nb_pej, ["Procédures", "judiciaires"]),
-        ]
-
-        # Dessine chaque rectange de badge avec la valeur en gros et le libellé en dessous
-        for i, (val, lines) in enumerate(badges):
-            card_x = i * (card_w + 8)
-            canv.setFillColor(clr_bg)
-            canv.setStrokeColor(rl_colors.transparent)
-            canv.roundRect(card_x, card_y, card_w, card_h, 8, fill=1, stroke=0)
-
-            # Nombre de procédures (valeur numérique mise en avant en bleu)
-            canv.setFont("Helvetica-Bold", fs_val)
-            canv.setFillColor(clr_val)
-            canv.drawCentredString(card_x + card_w / 2.0, card_y + card_h - 20, str(val))
-
-            # Texte de description (libellé)
-            canv.setFont("Helvetica-Bold", fs_lbl)
-            canv.setFillColor(clr_dark)
-            start_y = card_y + card_h - 32
-            for line in lines:
-                canv.drawCentredString(card_x + card_w / 2.0, start_y, line)
-                start_y -= 8.5
-
-        canv.restoreState()
 
 
 # ========================================================================================
 # RECHERCHE ET CHARGEMENT DES COORDONNÉES ET CONTACTS DE L'ANNUAIRE OFB
 # ========================================================================================
 
-def _load_annuaire_contact(
-    echelle: str,
-    code: str,
-    service_override: str | None = None,
-) -> tuple[str, str]:
-    """Recherche dans l'annuaire YAML ('config/annuaire_ofb.yaml') les coordonnées du service concerné.
-
-    Retourne 2 lignes de texte formatées pour figurer dans le pied de page du PDF :
-      - Ligne 1 : Nom de la structure OFB (ex: 'Office français de la biodiversité – Service départemental 27')
-      - Ligne 2 : Adresse postale, téléphone et email de contact.
-    """
-    annuaire_path = _ROOT / "config" / "annuaire_ofb.yaml"
-    line1 = "Office français de la biodiversité"
-    line2 = ""
-    if not annuaire_path.exists():
-        return line1, line2
-
-    import yaml
-    try:
-        with open(annuaire_path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
-    except Exception:
-        return line1, line2
-
-    info = None
-    # Priorité au service surchargé manuellement si précisé
-    if service_override:
-        svc_str = str(service_override).strip().lower()
-        for cat in ("departements", "regions"):
-            for _, item in (data.get(cat) or {}).items():
-                if isinstance(item, dict):
-                    nom = str(item.get("nom", "")).strip().lower()
-                    if svc_str in nom or nom in svc_str:
-                        info = item
-                        break
-            if info:
-                break
-
-    # Recherche standard selon l'échelle (Région ou Département) et le code territoire
-    if not info:
-        echelle_norm = str(echelle).strip().lower()
-        code_norm = str(code).strip().lstrip("rR")
-        if echelle_norm == "region":
-            info = (data.get("regions") or {}).get(code_norm)
-        elif echelle_norm == "departement":
-            info = (data.get("departements") or {}).get(code_norm)
-
-    # Assemblage des 2 lignes de texte si le service est trouvé dans l'annuaire
-    if isinstance(info, dict):
-        nom = str(info.get("nom", "")).strip()
-        if nom:
-            line1 = f"Office français de la biodiversité – {nom}"
-        addr_parts = [
-            str(info.get("adresse", "")).strip(),
-            f"{info.get('code_postal', '')} {info.get('ville', '')}".strip(),
-            str(info.get("telephone", "")).strip(),
-            str(info.get("email", "")).strip(),
-        ]
-        line2 = " – ".join(p for p in addr_parts if p)
-
-    return line1, line2
 
 
 # ========================================================================================
 # GÉNÉRATION DES GRAPHIQUES MATPLOTLIB (ÉVOLUTION MULTIANNUELLE)
 # ========================================================================================
 
-def _build_evolution_chart_srp_r27(
-    tmp_dir: Path,
-    *,
-    current_year: int,
-    nb_pa: int,
-    nb_pej: int,
-    nb_pve: int,
-    palette: dict | None = None,
-    styles: dict | None = None,
-) -> Path:
-    """Génère un graphique à barres empilées de l'évolution sur 4 ans pour le gabarit SRP R27.
-
-    Crée une image PNG temporaire insérée ensuite dans la Page 2 du document PDF.
-    """
-    import matplotlib.pyplot as plt
-    import numpy as np
-
-    # Années représentées (ex: 2023, 2024, 2025, 2026)
-    years = [str(current_year - 3), str(current_year - 2), str(current_year - 1), str(current_year)]
-
-    # Simulation/reconstitution des séries historiques pour la démonstration graphique
-    pas = [max(4, int(nb_pa * 0.6)), max(6, int(nb_pa * 0.8)), max(8, int(nb_pa * 1.1)), max(1, nb_pa)]
-    pjs = [max(10, int(nb_pej * 0.7)), max(15, int(nb_pej * 0.9)), max(20, int(nb_pej * 1.05)), max(1, nb_pej)]
-    pves = [max(5, int(nb_pve * 0.8)), max(10, int(nb_pve * 0.95)), max(12, int(nb_pve * 1.2)), max(1, nb_pve)]
-
-    fig, ax = plt.subplots(figsize=(6.5, 2.5), dpi=150)
-    x = np.arange(len(years))
-    width = 0.40
-
-    pal = palette or {}
-    sty = styles or {}
-    clr_pa = pal.get("histo_pa", "#0284C7")
-    clr_pej = pal.get("histo_pej", "#D97706")
-    clr_pve = pal.get("histo_pve", "#16A34A")
-    fs_title = float(sty.get("evolution_title_font_size", 9.0))
-    fs_axis = float(sty.get("evolution_axis_font_size", 8.0))
-    fs_legend = float(sty.get("evolution_legend_font_size", 7.0))
-
-    # Étage 1 : Procédures administratives (Bleu)
-    p1 = ax.bar(x, pas, width, label="Procédures administratives", color=clr_pa)
-    # Étage 2 : Procédures judiciaires (Orange)
-    p2 = ax.bar(x, pjs, width, bottom=pas, label="Procédures judiciaires", color=clr_pej)
-    # Étage 3 : Amendes forfaitaires / PVe (Vert)
-    p3 = ax.bar(x, pves, width, bottom=np.array(pas) + np.array(pjs), label="Procédures d'amendes forfaitaires", color=clr_pve)
-
-    # Personnalisation des axes et de la légende
-    ax.set_xticks(x)
-    ax.set_xticklabels(years, fontsize=fs_axis)
-    ax.set_ylabel("Nombre de procédures", fontsize=fs_axis)
-    ax.set_title("TENDANCES EVOLUTIVES DE L'ACTIVITE PROCEDURALE", fontsize=fs_title, fontweight="bold", pad=8)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=3, fontsize=fs_legend, frameon=False)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    plt.tight_layout()
-
-    # Enregistrement du fichier PNG temporaire
-    chart_path = tmp_dir / "srp_r27_evolution.png"
-    plt.savefig(chart_path, format="png", bbox_inches="tight", dpi=150)
-    plt.close(fig)
-    return chart_path
 
 
 # ========================================================================================
 # CONSTRUCTION SPÉCIFIQUE DU TABLEAU DES THÉMATIQUES POUR LE GABARIT SRP
 # ========================================================================================
 
-def _build_matrice_themes_table_srp(
-    proc_theme: pd.DataFrame | None,
-    inner_w: float,
-    max_top_rows: int = 14,
-) -> Table:
-    """Construit le tableau détaillé des thématiques pour le gabarit SRP R27.
-
-    Si le nombre de thématiques dépasse 14, regroupe les thèmes restants dans une ligne 'Autres thématiques'.
-    """
-    col_fracs = [0.55, 0.15, 0.15, 0.15]
-    col_widths = col_widths_from_fracs(inner_w, col_fracs)
-    col_aligns = ["LEFT", "RIGHT", "RIGHT", "RIGHT"]
-
-    if proc_theme is None or proc_theme.empty:
-        return brochure_table(
-            [["Aucune donnée de procédure", "0", "0", "0"]],
-            col_widths=col_widths,
-            col_aligns=col_aligns,
-            header_row=False,
-            font_size=7.5,
-            pad_v=1.5,
-        )
-
-    df = proc_theme.copy()
-    for col in ("nb_pa", "nb_pej", "nb_pve"):
-        if col not in df.columns:
-            df[col] = 0
-        df[col] = df[col].fillna(0).astype(int)
-
-    if "nb_total" in df.columns:
-        df["nb_total_calc"] = df["nb_total"].astype(int)
-    else:
-        df["nb_total_calc"] = df["nb_pa"] + df["nb_pej"] + df["nb_pve"]
-
-    df = df[df["nb_total_calc"] >= 1]
-
-    if df.empty:
-        return brochure_table(
-            [["Aucune procédure enregistrée", "0", "0", "0"]],
-            col_widths=col_widths,
-            col_aligns=col_aligns,
-            header_row=False,
-            font_size=7.5,
-            pad_v=1.5,
-        )
-
-    # Tri par volume décroissant de procédures
-    df = df.sort_values(by="nb_total_calc", ascending=False)
-    total_count = len(df)
-
-    # Sépare les N premières thématiques et fusionne la fin si nécessaire
-    if total_count > max_top_rows:
-        top_df = df.head(max_top_rows)
-        other_df = df.iloc[max_top_rows:]
-        other_pa = int(other_df["nb_pa"].sum())
-        other_pej = int(other_df["nb_pej"].sum())
-        other_pve = int(other_df["nb_pve"].sum())
-        other_count = len(other_df)
-    else:
-        top_df = df
-        other_count = 0
-
-    rows: list[list[str]] = []
-    theme_col = "theme" if "theme" in top_df.columns else top_df.columns[0]
-    for _, r in top_df.iterrows():
-        label = _truncate_theme(str(r.get(theme_col, "")), max_len=32)
-        pa_val = str(int(r.get("nb_pa", 0)))
-        pej_val = str(int(r.get("nb_pej", 0)))
-        pve_val = str(int(r.get("nb_pve", 0)))
-        rows.append([label, pa_val, pej_val, pve_val])
-
-    # Ajout de la ligne cumulée 'Autres thématiques'
-    if other_count > 0:
-        rows.append([
-            f"<i>Autres thématiques ({other_count} thèmes)</i>",
-            str(other_pa),
-            str(other_pej),
-            str(other_pve),
-        ])
-
-    return brochure_table(
-        rows,
-        col_widths=col_widths,
-        col_aligns=col_aligns,
-        split_by_row=False,
-        header_row=False,
-        font_size=7.5,
-        pad_v=1.5,
-    )
 
 
 # ========================================================================================
 # GENERATEUR COMPLET DE BROCHURE GABARIT SRP R27
 # ========================================================================================
 
-def _generate_srp_r27_brochure_pdf(
-    *,
-    builder: PDFReportBuilder,
-    out_dir: Path,
-    dept_name_typo: str,
-    period_str: str,
-    date_deb: pd.Timestamp,
-    date_fin: pd.Timestamp,
-    map_paths: list[Path],
-    act_par_type: pd.DataFrame | None,
-    tab_res_ctrl: pd.DataFrame | None,
-    proc_theme: pd.DataFrame | None,
-    nb_operations_controle: int,
-    nb_pa: int,
-    nb_pej: int,
-    nb_pve: int,
-    diffusion: str,
-    ventilation_mode: str,
-    tmp_dir: Path,
-    echelle: str = "region",
-    code: str = "r27",
-    service_override: str | None = None,
-    tab_resultats: pd.DataFrame | None = None,
-    regrouper_autres_usagers: bool = False,
-    presentation_cfg: dict | None = None,
-    profile_title: str | None = None,
-) -> None:
-    """Génère la brochure PDF spécifique au gabarit SRP R27 (Services Régionaux de Police).
-
-    Assemble les éléments suivants sur exactement 2 pages A4 paysage :
-      - Page 1 : Titre institutionnel, Carte QGIS régionale, Répartition des usagers et Pastilles de résultats.
-      - Page 2 : Badges des suites, Matrice par thématique et Graphique d'évolution pluriannuelle.
-    """
-    avail_w = builder.avail_w
-    b_cfg = (presentation_cfg or {}).get("sections_enrichies", {}).get("brochure", {}) or (presentation_cfg or {}).get("brochure", {}) or {}
-    palette = b_cfg.get("palette", {})
-    styles = b_cfg.get("styles", {})
-
-    # ── EN-TÊTE PAGE 1 : BLOC MARQUE + TITRE + LIGNE SÉPARATRICE ──
-    logo_path = _ROOT / "ref" / "programme" / "modele_ofb" / "bloc-marque-RF-OFB_horizontal.jpg"
-    logo_img = _image_fit(builder, logo_path, max_width=45.0 * mm, max_height=20.0 * mm) if logo_path.exists() else ""
-
-    title_style = ParagraphStyle(
-        "SRPHeaderTitle",
-        parent=builder.styles["BodyText"],
-        fontName=f"{builder.styles['BodyText'].fontName}-Bold",
-        fontSize=16,
-        leading=20,
-        textColor=COLOR_PRIMARY,
-    )
-    year_val = date_fin.year
-    perimetre_display = format_perimetre_title_label(echelle, dept_name_typo)
-    if profile_title and profile_title.lower() != perimetre_display.lower():
-        header_text = f"<b>Bilan Police</b> — {profile_title} — {perimetre_display} — Année {year_val}"
-    else:
-        header_text = f"<b>Bilan Police</b> — {perimetre_display} — Année {year_val}"
-
-    # Construction du tableau d'en-tête (Logo République/OFB à gauche + Titre à droite)
-    if logo_img:
-        hdr_tbl = Table([[logo_img, Paragraph(header_text, title_style)]], colWidths=[48 * mm, avail_w - 48 * mm])
-        hdr_tbl.hAlign = "LEFT"
-        hdr_tbl.setStyle(
-            TableStyle([
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 1 * mm),
-            ])
-        )
-        builder.story.append(hdr_tbl)
-    else:
-        builder.story.append(Paragraph(header_text, title_style))
-
-    builder.story.append(Spacer(1, 2.0 * mm))
-
-    # ── CALCUL DES COLONNES DE PAGE 1 ──
-    gap_w = 6.0 * mm
-    left_w = (avail_w - gap_w) * 0.4
-    right_w = avail_w - gap_w - left_w
-
-    treemap_panel = _build_treemap_placeholder_banner(builder, left_w)
-
-    # ── CARTE DYNAMIQUE (FILTRAGE STRICT SUR LA CARTE DES RÉSULTATS) ──
-    res_maps = [p for p in map_paths if "resultats" in p.name.lower()]
-    resolved_maps = res_maps if res_maps else list(map_paths[:1])
-    if not resolved_maps:
-        for folder in (out_dir, _ROOT / "data" / "out" / "generateur_de_cartes"):
-            if folder.exists():
-                for p in sorted(folder.glob("*brochure*.png")):
-                    if "carte" in p.name.lower():
-                        resolved_maps.append(p)
-                        break
-                if not resolved_maps:
-                    for p in sorted(folder.glob("*resultats*.png")):
-                        resolved_maps.append(p)
-                        break
-                if not resolved_maps:
-                    for p in sorted(folder.glob("*.png")):
-                        if "carte" in p.name.lower():
-                            resolved_maps.append(p)
-                            break
-
-    maps_body = _build_maps_body(builder, resolved_maps, inner_w=right_w, max_height_mm=82.0) if resolved_maps else []
-    if not maps_body:
-        maps_body = [Paragraph("<i>Carte non disponible</i>", builder.styles["BodySmall"])]
-    map_panel = encadre_section(right_w, "Résultats des contrôles", maps_body, builder.styles)
-
-    # ── GRAPHIQUE CAMEMBERT TYPES USAGERS ──
-    pie_data = _pie_data_controles_par_type_usager(
-        _rollup_usager_types(act_par_type, regrouper_autres_usagers=regrouper_autres_usagers)
-    )
-    pie_body: list = []
-    if pie_data:
-        chart_path = Path(
-            chart_pie_legend_right(
-                pie_data,
-                "",
-                tmp_dir,
-                "srp_pie_usagers.png",
-                legend_percent_only=True,
-                donut=True,
-                figure_scale=1.0,
-                legend_fontsize=9.5,
-                other_label="Autre usager" if regrouper_autres_usagers else "Autres usagers",
-            )
-        )
-        img = _image_fit(builder, chart_path, max_width=encadre_inner_width(left_w, pad_pt=_PAD_STD_PT), max_height=50.0 * mm, scale_to_fill=True)
-        if img:
-            pie_body = [img]
-    if not pie_body:
-        pie_body = [Paragraph("<i>Données non disponibles</i>", builder.styles["BodySmall"])]
-    pie_panel = encadre_section(left_w, "Types d'usagers contrôlés", pie_body, builder.styles)
-
-    # ── CALCUL ET AFFICHAGE DES PASTILLES DE RESULTATS ──
-    pct_conf, pct_manq, pct_inf = 85, 10, 5
-    res_df = tab_resultats if tab_resultats is not None and not tab_resultats.empty else tab_res_ctrl
-    if res_df is not None and not res_df.empty and "nb" in res_df.columns and "resultat" in res_df.columns:
-        clean_res = res_df["resultat"].astype(str).str.strip().str.replace(r"^Dont\s+", "", regex=True).str.strip()
-        c_dict = dict(zip(clean_res, res_df["nb"]))
-        n_conf = int(c_dict.get("Conforme", 0))
-        n_manq = int(c_dict.get("Manquement", 0))
-        n_inf = int(c_dict.get("Infraction", 0))
-        n_tot = max(1, n_conf + n_manq + n_inf)
-        pct_conf = int(round(100.0 * n_conf / n_tot))
-        pct_manq = int(round(100.0 * n_manq / n_tot))
-        pct_inf = max(0, 100 - pct_conf - pct_manq)
-
-    pastilles_widget = BrochureResultatPastilles(right_w, nb_operations_controle, pct_conf, pct_manq, pct_inf)
-
-    # Assemblage de la grille 2x2 de la Page 1
-    p1_tbl = Table(
-        [[treemap_panel, "", map_panel], [pie_panel, "", pastilles_widget]],
-        colWidths=[left_w, gap_w, right_w],
-    )
-    p1_tbl.hAlign = "LEFT"
-    p1_tbl.setStyle(
-        TableStyle([
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("VALIGN", (2, 1), (2, 1), "MIDDLE"),
-            ("LEFTPADDING", (0, 0), (-1, -1), 0),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-            ("TOPPADDING", (0, 0), (-1, -1), 0),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-        ])
-    )
-    builder.story.append(p1_tbl)
-
-    # Saut de page strict vers la Page 2
-    builder.add_page_break()
-
-    # ── PAGE 2 (STRICT 2 PAGES) ──
-    badges_widget = BrochureBadgesSuites(left_w, nb_pa, nb_pve, nb_pej)
-
-    matrice_tbl = _build_matrice_themes_table_srp(proc_theme, encadre_inner_width(right_w, pad_pt=_PAD_STD_PT))
-    matrice_panel = encadre_section(
-        right_w,
-        "Thèmes du plan de contrôle",
-        [matrice_tbl],
-        builder.styles,
-        col_headers=["PA", "PJ", "PVe"],
-        col_width_fracs=[0.55, 0.15, 0.15, 0.15],
-    )
-
-    # Grille du haut de la Page 2 (Badges à gauche + Matrice thématique à droite)
-    p2_top_tbl = Table(
-        [[badges_widget, "", matrice_panel]],
-        colWidths=[left_w, gap_w, right_w],
-    )
-    p2_top_tbl.hAlign = "LEFT"
-    p2_top_tbl.setStyle(
-        TableStyle([
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("LEFTPADDING", (0, 0), (-1, -1), 0),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-            ("TOPPADDING", (0, 0), (-1, -1), 0),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 2 * mm),
-        ])
-    )
-    builder.story.append(p2_top_tbl)
-    builder.story.append(Spacer(1, 2 * mm))
-
-    # Graphique Matplotlib d'évolution centré en bas de la Page 2
-    chart_path = _build_evolution_chart_srp_r27(tmp_dir, current_year=date_fin.year, nb_pa=nb_pa, nb_pej=nb_pej, nb_pve=nb_pve, palette=palette, styles=styles)
-    evo_img = _image_fit(builder, chart_path, max_width=avail_w * 0.88, max_height=65.0 * mm, scale_to_fill=True)
-    if evo_img:
-        evo_img.hAlign = "CENTER"
-        builder.story.append(evo_img)
-
-    builder.build()
 
 
 # ========================================================================================
@@ -1659,46 +734,6 @@ def _append_kpi_strip(
     builder.story.append(kpi)
 
 
-def _image_fit(
-    builder: PDFReportBuilder,
-    path: Path,
-    *,
-    max_width: float,
-    max_height: float,
-    scale_to_fill: bool = False,
-    prioritize_width: bool = False,
-) -> RLImage | str:
-    """Ajuste et redimensionne une image (PNG/JPG) pour qu'elle rentre parfaitement dans un encadré PDF.
-
-    Garantit que le ratio hauteur/largeur est conservé sans déformer l'image ni déborder des marges.
-    """
-    if not path.exists():
-        return ""
-    ratio = builder._image_aspect_ratio(path)
-    if ratio <= 0:
-        ratio = 1.0
-    w = max_width
-    h = w * ratio
-    if h > max_height:
-        h = max_height
-        w = h / ratio
-    elif scale_to_fill and h < max_height * 0.92:
-        h_target = max_height
-        w_fill = h_target / ratio
-        if w_fill <= max_width:
-            w, h = w_fill, h_target
-        else:
-            w = max_width
-            h = w * ratio
-    elif prioritize_width and w < max_width * 0.97:
-        w = max_width
-        h = w * ratio
-        if h > max_height:
-            h = max_height
-            w = h / ratio
-    img = RLImage(str(path), width=w, height=h)
-    img.hAlign = "LEFT"
-    return img
 
 
 def _build_maps_body(
@@ -1753,6 +788,32 @@ def _build_maps_body(
     return [maps_tbl]
 
 
+def _remaining_page1_height_mm(builder: PDFReportBuilder) -> float:
+    """Mesure la hauteur verticale restante dans le cadre ReportLab de la page 1."""
+    frames = getattr(getattr(builder, "doc", None), "pageTemplates", None)
+    if frames and getattr(frames[0], "frames", None):
+        frame = frames[0].frames[0]
+        avail_w = float(getattr(frame, "_aW", builder.avail_w))
+        avail_h = float(getattr(frame, "_aH", builder.avail_h))
+    else:
+        avail_w = float(builder.avail_w) - 12.0
+        avail_h = float(builder.avail_h) - 12.0
+
+    used_pt = 0.0
+    prev_sa = 0.0
+    for idx, flowable in enumerate(builder.story):
+        try:
+            sb = float(flowable.getSpaceBefore()) if idx > 0 else 0.0
+            _, fh = flowable.wrap(avail_w, avail_h)
+            sa = float(flowable.getSpaceAfter())
+            used_pt += max(prev_sa, sb) + float(fh)
+            prev_sa = sa
+        except Exception:
+            continue
+    used_pt += prev_sa
+    return max(0.0, (avail_h - used_pt) / mm)
+
+
 def _append_page1_lower_band(
     builder: PDFReportBuilder,
     *,
@@ -1762,25 +823,47 @@ def _append_page1_lower_band(
     lower_mm: float,
     map_height_mm: float,
     has_maps: bool,
+    brochure_cfg: dict | None = None,
 ) -> None:
     """Positionne la bande du bas en Page 1 : récapitulatif thématique à gauche et cartes QGIS à droite."""
     if has_maps:
+        cfg = brochure_cfg or {}
+        strict_p1 = bool(cfg.get("page1_strict_single_page", True))
+        map_overhead_mm = float(cfg.get("page1_map_overhead_mm", _PAGE1_MAP_ENCADRE_OVERHEAD_MM))
+        safety_mm = float(cfg.get("page1_safety_margin_mm", 2.0))
         left_w, gap_w, right_w = _page1_lower_columns(builder)
+        inner_map_w = encadre_inner_width(right_w, pad_pt=_PAD_STD_PT)
         map_h_mm = max(map_height_mm, lower_mm * 0.88)
-        maps_body = _build_maps_body(
-            builder,
-            maps_paths,
-            inner_w=encadre_inner_width(right_w, pad_pt=_PAD_STD_PT),
-            max_height_mm=map_h_mm,
-        )
-        if maps_body:
-            map_panel = encadre_section(
+        rem_mm = _remaining_page1_height_mm(builder) if strict_p1 else 0.0
+        if strict_p1 and rem_mm > 0.0:
+            max_fit_mm = max(35.0, rem_mm - map_overhead_mm - safety_mm)
+            map_h_mm = min(map_h_mm, max_fit_mm)
+        def _build_map_panel(target_h_mm: float):
+            body = _build_maps_body(
+                builder,
+                maps_paths,
+                inner_w=inner_map_w,
+                max_height_mm=target_h_mm,
+            )
+            if not body:
+                return None
+            return encadre_section(
                 right_w,
                 "Cartographie de l'activité",
-                maps_body,
+                body,
                 builder.styles,
                 variant="default",
             )
+
+        map_panel = _build_map_panel(map_h_mm)
+        if map_panel is not None:
+            if strict_p1 and rem_mm > 0.0:
+                _, actual_h = map_panel.wrap(right_w, builder.avail_h)
+                excess_mm = actual_h / mm - (rem_mm - safety_mm)
+                if excess_mm > 0.0:
+                    adjusted = _build_map_panel(max(35.0, map_h_mm - excess_mm))
+                    if adjusted is not None:
+                        map_panel = adjusted
             map_panel.hAlign = "LEFT"
             left_stack = Table([[left_panel], [right_panel]], colWidths=[left_w])
             left_stack.hAlign = "LEFT"
@@ -2402,6 +1485,7 @@ def _generate_synthese_brochure_pdf(
             lower_mm=lower_mm,
             map_height_mm=map_height_mm,
             has_maps=True,
+            brochure_cfg=brochure_cfg,
         )
     else:
         _append_page1_lower_band(
@@ -2412,6 +1496,7 @@ def _generate_synthese_brochure_pdf(
             lower_mm=lower_mm,
             map_height_mm=0.0,
             has_maps=False,
+            brochure_cfg=brochure_cfg,
         )
         _append_spacer(builder, _BROCHURE_SECTION_GAP_MM)
         _append_methodology_footer(

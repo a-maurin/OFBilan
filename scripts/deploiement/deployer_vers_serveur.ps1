@@ -21,7 +21,7 @@
 .DESCRIPTION
     Copie le programme en miroir strict sans les fichiers de developpement,
     ni les donnees lourdes, ni les caches, ni les tests.
-    Detecte automatiquement l'arborescence cible sur R: et preserve data/sources.
+    Detecte automatiquement le partage reseau cible (\\SERVEUR_INTERNE\PARTAGE\OFBilan\programme) et preserve data/sources.
 #>
 param (
     [string]$Destination
@@ -38,32 +38,30 @@ Write-Host "   Deploiement d'OFBilan vers le serveur         " -ForegroundColor 
 Write-Host "=================================================" -ForegroundColor Cyan
 Write-Host "Source locale : $ProjectRoot" -ForegroundColor Gray
 
-# 1. Detection dynamique et robuste du chemin cible sur R:
+# 1. Detection du chemin cible reseau
 if (-not $PSBoundParameters.ContainsKey('Destination') -or -not $Destination) {
-    $baseSd21 = "R:\sd21"
-    if (Test-Path $baseSd21) {
-        $targetSub = Get-ChildItem -LiteralPath $baseSd21 -Directory -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -like "Reste de l*arborescence" -and $_.Name -notmatch "[\u00e2\u00c3]" } |
-            Select-Object -First 1
-        if ($targetSub) {
-            $Destination = Join-Path $targetSub.FullName "Police\OFBilan\programme"
-        }
-    }
-}
-
-if (-not $Destination) {
-    $Destination = "R:\sd21\Reste de l’arborescence\Police\OFBilan\programme"
+    $Destination = "\\SERVEUR_INTERNE\PARTAGE\OFBilan\programme"
 }
 
 Write-Host "Cible reseau  : $Destination" -ForegroundColor Gray
 Write-Host ""
 
-# 2. Verification d'acces au lecteur reseau
-$drive = Split-Path -Qualifier $Destination
-if ($drive -and -not (Test-Path $drive)) {
-    Write-Host "[ERREUR] Le lecteur reseau $drive est inaccessible ou non connecte." -ForegroundColor Red
-    Write-Host "Veuillez vous connecter au VPN ou au reseau interne avant de relancer." -ForegroundColor Yellow
-    exit 1
+# 2. Verification d'acces au partage ou lecteur reseau
+if ($Destination.StartsWith("\\")) {
+    $uncParts = $Destination.TrimStart('\').Split('\')
+    $uncRoot = "\\$($uncParts[0])\$($uncParts[1])"
+    if (-not (Test-Path $uncRoot)) {
+        Write-Host "[ERREUR] Le partage reseau $uncRoot est inaccessible ou non connecte." -ForegroundColor Red
+        Write-Host "Veuillez vous connecter au VPN ou au reseau interne avant de relancer." -ForegroundColor Yellow
+        exit 1
+    }
+} else {
+    $drive = Split-Path -Qualifier $Destination -ErrorAction SilentlyContinue
+    if ($drive -and -not (Test-Path $drive)) {
+        Write-Host "[ERREUR] Le lecteur reseau $drive est inaccessible ou non connecte." -ForegroundColor Red
+        Write-Host "Veuillez vous connecter au VPN ou au reseau interne avant de relancer." -ForegroundColor Yellow
+        exit 1
+    }
 }
 
 # 3. Creation du dossier cible si inexistant

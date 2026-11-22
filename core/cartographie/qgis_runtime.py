@@ -102,8 +102,8 @@ def _scan_registry_qgis() -> list[Path]:
                                 candidates.append(cand)
             except OSError:
                 pass
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 105, exc)
     return candidates
 
 
@@ -124,8 +124,8 @@ def prompt_user_for_qgis_path() -> Optional[Path]:
             out = res.stdout.strip()
             if out:
                 selected_path = out
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Repli sur exception (%s:%d) : %s", __name__, 127, exc)
 
     if not selected_path:
         try:
@@ -136,8 +136,8 @@ def prompt_user_for_qgis_path() -> Optional[Path]:
             root.attributes('-topmost', True)
             selected_path = filedialog.askdirectory(title="Sélectionner le dossier d'installation de QGIS")
             root.destroy()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Repli sur exception (%s:%d) : %s", __name__, 139, exc)
 
     if selected_path:
         p = Path(selected_path)
@@ -154,8 +154,8 @@ def prompt_user_for_qgis_path() -> Optional[Path]:
                     params = lire_parametres()
                     params.setdefault("tech", {})["qgis_path"] = str(c)
                     sauvegarder_parametres(params)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Repli sur exception (%s:%d) : %s", __name__, 157, exc)
                 return c
     return None
 
@@ -176,8 +176,8 @@ def _qgis_python_path_candidates() -> list[Path]:
                     cand = sp / sub
                     if cand.exists():
                         candidates.append(cand)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 179, exc)
 
     # 2. Variables d'environnement
     env = (os.environ.get("QGIS_PYTHON") or os.environ.get("BILANS_QGIS_PYTHON") or os.environ.get("OSGEO4W_ROOT") or "").strip()

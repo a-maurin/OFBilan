@@ -145,8 +145,8 @@ def _obtenir_memoire_disponible() -> str:
                 total_go = stat.ullTotalPhys / (1024**3)
                 dispo_go = stat.ullAvailPhys / (1024**3)
                 return f"{dispo_go:.1f} Go libres sur {total_go:.1f} Go totaux ({stat.dwMemoryLoad}% utilisés)"
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 148, exc)
     return "Non disponible"
 
 
@@ -168,8 +168,8 @@ def _detecter_version_qgis() -> str:
         if hasattr(qgis.core, "Qgis") and hasattr(qgis.core.Qgis, "QGIS_VERSION"):
             return str(qgis.core.Qgis.QGIS_VERSION)
         return "Inconnue"
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 171, exc)
 
     qgis_prefix = os.environ.get("QGIS_PREFIX_PATH")
     if qgis_prefix:

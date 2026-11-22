@@ -88,7 +88,12 @@ def get_departements_pour_perimetre(echelle: str, code: str) -> list[str]:
         region_deps = cfg.get("REGION_DEPARTEMENTS", {})
         if code_norm not in region_deps and f"r{code_norm}" in region_deps:
             code_norm = f"r{code_norm}"
-        return list(region_deps.get(code_norm, []))
+        deps = list(region_deps.get(code_norm, []))
+        if deps:
+            return deps
+        if "_" in code_norm or "," in code_norm:
+            return [c.strip() for c in code_norm.replace(",", " ").replace("_", " ").split() if c.strip()]
+        return []
     if echelle_norm == "bmi":
         filters = get_bmi_filters(code_norm)
         return list(filters.get("departements", []))

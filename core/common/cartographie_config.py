@@ -138,8 +138,8 @@ def resolve_cartes_selection(profile: dict | None, resolved_opts: dict | None) -
             is_file = False
             try:
                 is_file = Path(mid).is_file()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Repli sur exception (%s:%d) : %s", __name__, 141, exc)
             if mid and (mid in catalog_ids or is_file) and mid not in selected:
                 selected.append(mid)
         if selected:
@@ -153,8 +153,8 @@ def resolve_cartes_selection(profile: dict | None, resolved_opts: dict | None) -
             is_file = False
             try:
                 is_file = Path(mid).is_file()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Repli sur exception (%s:%d) : %s", __name__, 156, exc)
             if mid and (mid in catalog_ids or is_file) and mid not in selected:
                 selected.append(mid)
         if selected:
@@ -399,8 +399,8 @@ def resolve_selected_map_paths(
                 if p.exists() and p.is_file():
                     paths.append(p.resolve())
                     captions.append(p.stem.replace("_", " ").capitalize())
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Repli sur exception (%s:%d) : %s", __name__, 402, exc)
             continue
         candidate = resolve_map_file_for_catalog_entry(entry, target_dir)
         if not candidate.exists():
@@ -488,4 +488,4 @@ def resolve_map_layout_for_profile(
     presentation_cfg: dict | None = None,
 ) -> str:
     """Détermine le mode de disposition des cartes (vertical ou horizontal)."""
-    return resolve_map_layout(profile=profile, presentation_cfg=presentation_cfg)
+    return resolve_map_layout(profile=profile, presentation_cfg=presentation_cfg)

@@ -40,7 +40,6 @@ TO_REMOVE = [
     ROOT / "test_read_pdf.py",
     ROOT / "tests" / "simulate_api.py",
     ROOT / "tests" / "test_simulate_api.py",
-    ROOT / "core" / "cartographie" / "param" / "profils_cartes.yaml",
     ROOT / "geojson_error.log",
     ROOT / "geojson_success.log",
     ROOT / "temp" / "_compare_pdc_out.json",

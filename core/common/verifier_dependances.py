@@ -37,8 +37,8 @@ def injecter_lib_portable() -> Path | None:
         if lib_dir.is_dir() and lib_str not in sys.path:
             sys.path.append(lib_str)
             return lib_dir
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 40, exc)
     return None
 
 

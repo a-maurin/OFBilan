@@ -32,6 +32,7 @@ Rôles principaux :
 """
 from __future__ import annotations
 
+import logging
 import tempfile
 import shutil
 from copy import deepcopy
@@ -526,9 +527,32 @@ class PDFReportBuilder:
                 y_text += line_step
 
         y_foot = 8 * mm
+        cfg = self._content_page_cfg()
+        if cfg.get("footer_backdrop_enabled", True):
+            canvas.saveState()
+            canvas.setFillColor(rl_colors.white)
+            canvas.setFillAlpha(0.80)
+            box_w = min(self._page_w - MARGIN_LEFT - MARGIN_RIGHT, 118 * mm)
+            canvas.roundRect(
+                self._page_w - MARGIN_RIGHT - box_w,
+                y_foot - 3,
+                box_w,
+                38,
+                3,
+                fill=1,
+                stroke=0,
+            )
+            canvas.restoreState()
+
+        if cfg.get("footer_page_number_bold", True):
+            canvas.setFont(f"{FONT_FAMILY}-Bold", 8)
+            canvas.setFillColor(rl_colors.HexColor(COLOR_PRIMARY))
+        else:
+            canvas.setFont(f"{FONT_FAMILY}", 7)
+            canvas.setFillColor(rl_colors.HexColor(COLOR_SECONDARY))
+        canvas.drawRightString(self._page_w - MARGIN_RIGHT, y_foot + 26, f"{doc.page}")
         canvas.setFont(f"{FONT_FAMILY}", 7)
         canvas.setFillColor(rl_colors.HexColor(COLOR_SECONDARY))
-        canvas.drawRightString(self._page_w - MARGIN_RIGHT, y_foot + 26, f"{doc.page}")
         canvas.drawRightString(self._page_w - MARGIN_RIGHT, y_foot + 17, self.footer_line1)
         canvas.drawRightString(self._page_w - MARGIN_RIGHT, y_foot + 8, self.footer_line2)
         italic_suffix = "-Oblique" if FONT_FAMILY == "Helvetica" else "-Italic"
@@ -1591,8 +1615,8 @@ class PDFReportBuilder:
                 width_px, height_px = im.size
             if width_px > 0:
                 return height_px / float(width_px)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Repli sur exception (%s:%d) : %s", __name__, 1594, exc)
         return 0.65
 
     def _scaled_image_flowable(self, path: Path, target_width: float) -> RLImage:
@@ -1747,8 +1771,8 @@ class PDFReportBuilder:
                         for sub in getattr(flowable, "_content", []):
                             if hasattr(sub, "text"):
                                 f.write(f"    SubText: {sub.text[:100]}\n")
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Repli sur exception (%s:%d) : %s", __name__, 1750, exc)
         try:
             self.doc.multiBuild(self.story)
         finally:

@@ -29,10 +29,14 @@ Rôles :
      tableaux comparatifs régionaux dans les PDF.
 ========================================================================================
 """
+import logging
+import numpy as np
 import pandas as pd
 from pathlib import Path
 from typing import Any
 from core.common.utilitaires_metier import get_departements_pour_perimetre
+
+logger = logging.getLogger(__name__)
 
 def _load_natinf_to_theme_map() -> dict[str, str]:
     """Lit les profils YAML pour associer chaque NATINF PVe à un id de profil (thème)."""
@@ -241,12 +245,12 @@ def analyse_region_par_departement(
     df_pivot.to_csv(out_dir / "region_detail_par_dept.csv", sep=";", index=False)
 
     if str(profil_id).strip().lower() in ("pnf_v2", "pnf"):
-        generer_csv_pnf_coeur_vs_aoa(point, pej, pve, out_dir)
+        generer_csv_pnf_coeur_vs_aoa(point, pej, pve, out_dir, echelle=echelle, code=code)
 
     if pej_global is not None and not pej_global.empty:
         calculer_ratio_pej_departement(pej, pej_global, echelle, code, out_dir, profil_id)
 
-    calculer_enrichissements_regionaux(point, pa, pej, pve, dept_codes, out_dir)
+    calculer_enrichissements_regionaux(point, pa, pej, pve, dept_codes, out_dir, profil_id=profil_id)
 
 
 def calculer_enrichissements_regionaux(
@@ -256,6 +260,7 @@ def calculer_enrichissements_regionaux(
     pve: pd.DataFrame,
     dept_codes: list[str],
     out_dir: Path,
+    profil_id: str = "global",
 ) -> None:
     """
     Calcule et exporte les CSV d'enrichissement régional et départemental :
@@ -301,12 +306,25 @@ def calculer_enrichissements_regionaux(
         df_sais.to_csv(out_dir / "saisonnalite_mensuelle.csv", sep=";", index=False)
 
         # 2. MAILLAGE TERRITORIAL DES COMMUNES PAR DÉPARTEMENT
-        dict_communes_ref = load_communes_noms(PROJECT_ROOT)
-        tot_communes_ref_by_dept = {}
-        if dict_communes_ref:
-            for insee in dict_communes_ref.keys():
-                dept = str(insee)[:2]
-                tot_communes_ref_by_dept[dept] = tot_communes_ref_by_dept.get(dept, 0) + 1
+        tot_communes_ref_by_dept: dict[str, int] = {}
+        is_pnf_profile = str(profil_id).strip().lower() in ("pnf", "pnf_v2")
+        if is_pnf_profile:
+            try:
+                from core.common.chargeurs_donnees import load_pnf_codes
+                pnf_codes = load_pnf_codes(PROJECT_ROOT, strict=True)
+                for insee in pnf_codes:
+                    code_clean = str(insee).strip().split(".")[0].zfill(5)
+                    dept = code_clean[:2]
+                    tot_communes_ref_by_dept[dept] = tot_communes_ref_by_dept.get(dept, 0) + 1
+            except Exception as e_pnf_ref:
+                logger.warning("Référentiel communes PNF indisponible pour le maillage : %s", e_pnf_ref)
+
+        if not tot_communes_ref_by_dept:
+            dict_communes_ref = load_communes_noms(PROJECT_ROOT)
+            if dict_communes_ref:
+                for insee in dict_communes_ref.keys():
+                    dept = str(insee)[:2]
+                    tot_communes_ref_by_dept[dept] = tot_communes_ref_by_dept.get(dept, 0) + 1
 
         rows_maillage = []
         if not point.empty:
@@ -315,15 +333,27 @@ def calculer_enrichissements_regionaux(
                 pt["num_depart"] = "Inconnu"
             pt["num_depart"] = pt["num_depart"].astype(str).str.strip().str.split('.').str[0].str.zfill(2)
 
-            insee_col = next((c for c in ["insee_com", "code_insee", "commune_insee", "INSEE_COM", "num_insee"] if c in pt.columns), None)
-            
+            insee_col = next(
+                (c for c in ["insee_comm", "insee_com", "code_insee", "commune_insee", "INSEE_COM", "num_insee"] if c in pt.columns),
+                None,
+            )
+
             for d in dept_codes:
                 sub_d = pt[pt["num_depart"] == str(d)]
                 if insee_col and not sub_d.empty:
-                    nb_ctrl = sub_d[insee_col].dropna().astype(str).str.zfill(5).nunique()
+                    insee_vals = (
+                        sub_d[insee_col]
+                        .dropna()
+                        .astype(str)
+                        .str.strip()
+                        .str.split(".")
+                        .str[0]
+                    )
+                    insee_vals = insee_vals[~insee_vals.isin(["", "nan", "None", "<NA>"])].str.zfill(5)
+                    nb_ctrl = int(insee_vals.nunique())
                 else:
                     nb_ctrl = len(sub_d)
-                
+
                 tot_ref = tot_communes_ref_by_dept.get(str(d), max(nb_ctrl, 1))
                 pct = round((nb_ctrl / tot_ref * 100.0), 1) if tot_ref > 0 else 0.0
                 rows_maillage.append({
@@ -511,8 +541,8 @@ def _extract_gdf(df: pd.DataFrame, out_dir: Path, pattern: str = "controles_*.gp
     if "geometry" in df.columns:
         try:
             return gpd.GeoDataFrame(df.copy(), geometry="geometry")
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Repli sur exception (%s:%d) : %s", __name__, 514, exc)
 
     x_col = next((c for c in ["x", "X", "lon", "longitude", "x_faits", "x_l93", "x_2154", "inf_gps_long"] if c in df.columns), None)
     y_col = next((c for c in ["y", "Y", "lat", "latitude", "y_faits", "y_l93", "y_2154", "inf_gps_lat"] if c in df.columns), None)
@@ -524,8 +554,8 @@ def _extract_gdf(df: pd.DataFrame, out_dir: Path, pattern: str = "controles_*.gp
             if valid.any():
                 crs = "EPSG:2154" if float(s_x.dropna().iloc[0]) > 1000 else "EPSG:4326"
                 return gpd.GeoDataFrame(df[valid].copy(), geometry=gpd.points_from_xy(s_x[valid], s_y[valid]), crs=crs)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Repli sur exception (%s:%d) : %s", __name__, 527, exc)
 
     # 3. Fallback : Chargement du fichier GPKG de sortie s'il existe
     gpkg_files = list(out_dir.glob(pattern)) + list(out_dir.rglob(pattern))
@@ -539,8 +569,8 @@ def _extract_gdf(df: pd.DataFrame, out_dir: Path, pattern: str = "controles_*.gp
             gdf_gpkg = gpd.read_file(gpkg_files[0])
             if gdf_gpkg is not None and not gdf_gpkg.empty and "geometry" in gdf_gpkg.columns:
                 return gdf_gpkg
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Repli sur exception (%s:%d) : %s", __name__, 542, exc)
 
     return None
 
@@ -550,6 +580,8 @@ def generer_csv_pnf_coeur_vs_aoa(
     pej: pd.DataFrame,
     pve: pd.DataFrame,
     out_dir: Path,
+    echelle: str = "pnf",
+    code: str = "21_52",
 ) -> None:
     """
     Génère le fichier CSV `pnf_coeur_vs_aoa.csv` ventilé par territoire
@@ -569,6 +601,7 @@ def generer_csv_pnf_coeur_vs_aoa(
 
         dept_codes = ["21", "52"]
         records = []
+        gdf_pts = None
 
         # 1. Point (Opérations & Localisations)
         if not point.empty:
@@ -590,23 +623,20 @@ def generer_csv_pnf_coeur_vs_aoa(
                                 else:
                                     gdf_pts = gdf_pts.set_crs("EPSG:2154")
                             sj = gpd.sjoin(gdf_pts, gdf_coeur, predicate="within", how="left")
+                            sj = sj[~sj.index.duplicated(keep="first")]
                             is_in_coeur = sj["index_right"].notna()
 
-                            # If length matches pt:
-                            if len(is_in_coeur) == len(pt):
-                                pt["zonage"] = "AOA (Hors cœur)"
-                                pt.loc[is_in_coeur.values, "zonage"] = "Cœur de parc"
-                            else:
-                                # Join on fc_id if present
-                                if "fc_id" in sj.columns:
-                                    coeur_fc_ids = set(sj[sj["index_right"].notna()]["fc_id"].dropna())
-                                    aoa_fc_ids = set(sj["fc_id"].dropna())
-                                    pt["zonage"] = pt["fc_id"].apply(lambda fid: "Cœur de parc" if fid in coeur_fc_ids else ("AOA (Hors cœur)" if fid in aoa_fc_ids else "Non géolocalisé (AOA)"))
-                                else:
-                                    pt["zonage"] = "AOA (Hors cœur)"
-                                    pt.loc[is_in_coeur, "zonage"] = "Cœur de parc"
-                    except Exception:
-                        pass
+                            if gdf_pts.index.isin(pt.index).all():
+                                pt.loc[gdf_pts.index, "zonage"] = "AOA (Hors cœur)"
+                                pt.loc[sj.index[is_in_coeur], "zonage"] = "Cœur de parc"
+                            elif "fc_id" in sj.columns and "fc_id" in pt.columns:
+                                coeur_fc_ids = set(sj[is_in_coeur]["fc_id"].dropna())
+                                aoa_fc_ids = set(sj["fc_id"].dropna())
+                                pt["zonage"] = pt["fc_id"].apply(
+                                    lambda fid: "Cœur de parc" if fid in coeur_fc_ids else ("AOA (Hors cœur)" if fid in aoa_fc_ids else "Non géolocalisé (AOA)")
+                                )
+                    except Exception as exc:
+                        logger.warning("Spatial join contrôles Cœur vs AOA : %s", exc)
 
                 # Aggregation Localisations & Operations
                 for (zonage, dept), sub in pt.groupby(["zonage", "num_depart"]):
@@ -622,6 +652,12 @@ def generer_csv_pnf_coeur_vs_aoa(
             if "ENTITE_ORIGINE_PROCEDURE" in pj.columns:
                 pj["departement"] = pj["ENTITE_ORIGINE_PROCEDURE"].astype(str).str.extract(r'(\d+)')[0]
                 pj["departement"] = pj["departement"].fillna("Inconnu").astype(str).str.strip().str.zfill(2)
+            insee_pj_col = next((c for c in ("insee_comm", "INSEE_COM", "insee_com") if c in pj.columns), None)
+            if insee_pj_col is not None:
+                missing_dep = ~pj["departement"].isin(dept_codes)
+                if missing_dep.any():
+                    s_insee_dep = pj.loc[missing_dep, insee_pj_col].astype(str).str.strip().str.split(".").str[0].str.zfill(5).str[:2]
+                    pj.loc[missing_dep, "departement"] = s_insee_dep
             pj = pj[pj["departement"].isin(dept_codes)].copy()
 
             if "DATE_REF" in pj.columns and "DC_ID" in pj.columns:
@@ -632,35 +668,40 @@ def generer_csv_pnf_coeur_vs_aoa(
                 if gpd is not None and gdf_coeur is not None and not gdf_coeur.empty:
                     try:
                         from core.common.chargeurs_donnees import merge_pej_faits_locations, get_communes_centroids_dicts
-                        pj_merged = merge_pej_faits_locations(pj, project_root, echelle, code)
-                        dict_x, dict_y = get_communes_centroids_dicts(project_root)
-                        
+                        has_xy = any(c in pj.columns for c in ("x_faits", "x_infrac", "x_longitude", "longitude", "lon"))
+                        pj_merged = pj if has_xy else merge_pej_faits_locations(pj, PROJECT_ROOT, echelle, code)
+                        dict_x, dict_y = get_communes_centroids_dicts(PROJECT_ROOT)
+
                         lon_col = next((c for c in ["x_faits", "x_infrac", "x_longitude", "longitude", "lon"] if c in pj_merged.columns), None)
                         lat_col = next((c for c in ["y_faits", "y_infrac", "y_latitude", "latitude", "lat"] if c in pj_merged.columns), None)
-                        
+
                         df_geo = pj_merged.copy()
                         df_geo["_lon"] = pd.to_numeric(df_geo[lon_col], errors="coerce") if lon_col else np.nan
                         df_geo["_lat"] = pd.to_numeric(df_geo[lat_col], errors="coerce") if lat_col else np.nan
-                        
+
                         missing = df_geo["_lon"].isna() | df_geo["_lat"].isna() | (df_geo["_lon"] == 0) | (df_geo["_lat"] == 0)
-                        if missing.any() and "INSEE_COM" in df_geo.columns:
-                            s_insee = df_geo["INSEE_COM"].astype(str).str.zfill(5)
+                        insee_c = next((c for c in ("insee_comm", "INSEE_COM", "insee_com") if c in df_geo.columns), None)
+                        if missing.any() and insee_c:
+                            s_insee = df_geo[insee_c].astype(str).str.strip().str.split(".").str[0].str.zfill(5)
                             df_geo.loc[missing, "_lon"] = s_insee.map(dict_x)
                             df_geo.loc[missing, "_lat"] = s_insee.map(dict_y)
-                            
+
                         valid_geo = df_geo["_lon"].notna() & df_geo["_lat"].notna() & (df_geo["_lon"] != 0)
                         if valid_geo.any():
+                            crs_pj = "EPSG:2154" if float(df_geo.loc[valid_geo, "_lon"].abs().max()) > 1000 else "EPSG:4326"
                             gdf_pj = gpd.GeoDataFrame(
                                 df_geo[valid_geo],
                                 geometry=gpd.points_from_xy(df_geo.loc[valid_geo, "_lon"], df_geo.loc[valid_geo, "_lat"]),
-                                crs="EPSG:4326"
-                            ).to_crs("EPSG:2154")
+                                crs=crs_pj,
+                            )
+                            if gdf_pj.crs.to_epsg() != 2154:
+                                gdf_pj = gdf_pj.to_crs("EPSG:2154")
                             sj = gpd.sjoin(gdf_pj, gdf_coeur, predicate="within", how="left")
+                            sj = sj[~sj.index.duplicated(keep="first")]
                             is_in = sj["index_right"].notna()
-                            pj_indices = pj.index[valid_geo.values]
-                            pj.loc[pj_indices[is_in.values], "zonage"] = "Cœur de parc"
+                            pj.loc[sj.index[is_in], "zonage"] = "Cœur de parc"
                     except Exception as e_pj:
-                        logger.warning(f"Spatial join PEJ Cœur vs AOA : {e_pj}")
+                        logger.warning("Spatial join PEJ Cœur vs AOA : %s", e_pj)
 
                 for (zonage, dept), sub in pj.groupby(["zonage", "departement"]):
                     records.append({"zonage": zonage, "departement": dept, "metrique": "nb_pej", "valeur": len(sub)})
@@ -678,18 +719,19 @@ def generer_csv_pnf_coeur_vs_aoa(
 
                 if not pt_pa.empty:
                     pt_pa["zonage"] = "AOA (Hors cœur)"
-                    if gpd is not None and gdf_coeur is not None and not gdf_coeur.empty and not gdf_pts.empty:
+                    if gpd is not None and gdf_coeur is not None and not gdf_coeur.empty and gdf_pts is not None and not gdf_pts.empty:
                         try:
                             pts_pa_gdf = gdf_pts[gdf_pts.index.isin(pt_pa.index)] if hasattr(gdf_pts, "index") else None
                             if pts_pa_gdf is not None and not pts_pa_gdf.empty:
                                 if pts_pa_gdf.crs is None or pts_pa_gdf.crs.to_epsg() != 2154:
                                     pts_pa_gdf = pts_pa_gdf.to_crs("EPSG:2154")
                                 sj = gpd.sjoin(pts_pa_gdf, gdf_coeur, predicate="within", how="left")
+                                sj = sj[~sj.index.duplicated(keep="first")]
                                 is_in = sj["index_right"].notna()
-                                pa_in_indices = pts_pa_gdf.index[is_in.values]
+                                pa_in_indices = sj.index[is_in]
                                 pt_pa.loc[pt_pa.index.isin(pa_in_indices), "zonage"] = "Cœur de parc"
                         except Exception as e_pa:
-                            logger.warning(f"Spatial join PA Cœur vs AOA : {e_pa}")
+                            logger.warning("Spatial join PA Cœur vs AOA : %s", e_pa)
 
                     for (zonage, dept), sub in pt_pa.groupby(["zonage", "num_depart"]):
                         records.append({"zonage": zonage, "departement": dept, "metrique": "nb_pa", "valeur": len(sub)})
@@ -699,11 +741,13 @@ def generer_csv_pnf_coeur_vs_aoa(
             pv = pve.copy()
             pv["departement"] = "Inconnu"
             if "INF-INSEE" in pv.columns:
-                s_insee = pv["INF-INSEE"].astype(str).str.strip().str.zfill(5)
+                s_insee = pv["INF-INSEE"].astype(str).str.strip().str.split(".").str[0].str.zfill(5)
                 pv["departement"] = s_insee.where(~s_insee.str.startswith("97"), s_insee.str[:3])
                 pv["departement"] = pv["departement"].where(s_insee.str.startswith("97"), s_insee.str[:2])
             elif "INSEE_DEP" in pv.columns:
                 pv["departement"] = pv["INSEE_DEP"].astype(str)
+            elif "INF-DEPART" in pv.columns:
+                pv["departement"] = pv["INF-DEPART"].astype(str)
             pv["departement"] = pv["departement"].astype(str).str.strip().str.zfill(2)
             pv = pv[pv["departement"].isin(dept_codes)].copy()
 
@@ -712,24 +756,30 @@ def generer_csv_pnf_coeur_vs_aoa(
                 if gpd is not None and gdf_coeur is not None and not gdf_coeur.empty:
                     try:
                         from core.common.chargeurs_donnees import get_communes_centroids_dicts
-                        dict_x, dict_y = get_communes_centroids_dicts(project_root)
-                        s_insee = pv["INF-INSEE"].astype(str).str.strip().str.zfill(5) if "INF-INSEE" in pv.columns else pd.Series(dtype=str)
-                        pv["_lon"] = s_insee.map(dict_x)
-                        pv["_lat"] = s_insee.map(dict_y)
-                        
-                        valid_pv = pv["_lon"].notna() & pv["_lat"].notna()
+                        pv["_lon"] = pd.to_numeric(pv["inf_gps_long"], errors="coerce") if "inf_gps_long" in pv.columns else np.nan
+                        pv["_lat"] = pd.to_numeric(pv["inf_gps_lat"], errors="coerce") if "inf_gps_lat" in pv.columns else np.nan
+                        missing_pv = pv["_lon"].isna() | pv["_lat"].isna() | (pv["_lon"] == 0) | (pv["_lat"] == 0)
+                        if missing_pv.any():
+                            dict_x, dict_y = get_communes_centroids_dicts(PROJECT_ROOT)
+                            insee_pv_col = next((c for c in ("INF-INSEE", "insee_comm", "INSEE_COM") if c in pv.columns), None)
+                            if insee_pv_col:
+                                s_insee = pv[insee_pv_col].astype(str).str.strip().str.split(".").str[0].str.zfill(5)
+                                pv.loc[missing_pv, "_lon"] = s_insee.map(dict_x)
+                                pv.loc[missing_pv, "_lat"] = s_insee.map(dict_y)
+
+                        valid_pv = pv["_lon"].notna() & pv["_lat"].notna() & (pv["_lon"] != 0)
                         if valid_pv.any():
                             gdf_pv = gpd.GeoDataFrame(
                                 pv[valid_pv],
                                 geometry=gpd.points_from_xy(pv.loc[valid_pv, "_lon"], pv.loc[valid_pv, "_lat"]),
-                                crs="EPSG:4326"
+                                crs="EPSG:4326",
                             ).to_crs("EPSG:2154")
                             sj = gpd.sjoin(gdf_pv, gdf_coeur, predicate="within", how="left")
+                            sj = sj[~sj.index.duplicated(keep="first")]
                             is_in = sj["index_right"].notna()
-                            pv_indices = pv.index[valid_pv.values]
-                            pv.loc[pv_indices[is_in.values], "zonage"] = "Cœur de parc"
+                            pv.loc[sj.index[is_in], "zonage"] = "Cœur de parc"
                     except Exception as e_pv:
-                        logger.warning(f"Spatial join PVe Cœur vs AOA : {e_pv}")
+                        logger.warning("Spatial join PVe Cœur vs AOA : %s", e_pv)
 
                 for (zonage, dept), sub in pv.groupby(["zonage", "departement"]):
                     records.append({"zonage": zonage, "departement": dept, "metrique": "nb_pve", "valeur": len(sub)})
@@ -745,7 +795,8 @@ def generer_csv_pnf_coeur_vs_aoa(
                 df_piv[col] = 0
 
         df_piv.to_csv(out_dir / "pnf_coeur_vs_aoa.csv", sep=";", index=False)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Échec génération pnf_coeur_vs_aoa.csv : %s", exc)
         pd.DataFrame(columns=["zonage", "departement", "nb_operations", "nb_localisations", "nb_pej", "nb_pa", "nb_pve"]).to_csv(out_dir / "pnf_coeur_vs_aoa.csv", sep=";", index=False)
 
 

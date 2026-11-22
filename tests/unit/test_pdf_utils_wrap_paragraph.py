@@ -16,7 +16,7 @@
 # de l'auteur original (Aguirre MAURIN).
 
 #
-from core.common.pdf_utils import wrap_plain_text_for_pdf_paragraph
+from core.common.pdf_utils import wrap_cell_for_col_width, wrap_plain_text_for_pdf_paragraph
 
 
 def test_wrap_plain_text_for_pdf_paragraph_inserts_breaks() -> None:
@@ -37,3 +37,23 @@ def test_wrap_plain_text_for_pdf_paragraph_caps_lines() -> None:
     out = wrap_plain_text_for_pdf_paragraph(long, wrap_width=10, max_lines=5)
     assert out.endswith("…")
     assert out.count("<br/>") <= 4
+
+
+def test_wrap_plain_text_for_pdf_paragraph_avoids_midword_break() -> None:
+    out = wrap_plain_text_for_pdf_paragraph(
+        "Exploitation forestière et environnement",
+        wrap_width=18,
+        max_lines=3,
+    )
+    assert "Exploitati<br/>" not in out
+    assert "environnem<br/>" not in out
+
+
+def test_wrap_cell_for_col_width_preserves_words() -> None:
+    out = wrap_cell_for_col_width(
+        "Chasse sans autorisation sur terrain d'autrui",
+        col_width_pt=120.0,
+        max_lines=3,
+    )
+    assert "<br/>" in out
+    assert not out.startswith("<br/>")

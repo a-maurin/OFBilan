@@ -32,6 +32,7 @@ Fonctions principales :
 """
 from __future__ import annotations
 
+import logging
 from core.common.chargeurs_donnees import load_ref_themes_ctrl
 from core.chemins_projet import PROJECT_ROOT
 
@@ -55,8 +56,8 @@ def list_profiles() -> list[str]:
                     continue
                 label = str(t.get("label", pid)).strip() or pid
                 id_to_label[pid] = label
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Repli sur exception (%s:%d) : %s", __name__, 58, exc)
 
     if profils_dir.is_dir():
         for p in profils_dir.glob("*.yaml"):

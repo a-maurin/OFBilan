@@ -34,6 +34,7 @@ Fonctions associées :
 """
 from __future__ import annotations
 
+import logging
 import warnings
 import yaml
 from core.chemins_projet import PROJECT_ROOT
@@ -109,9 +110,13 @@ DEFAULT_PDF_PRESENTATION_CONFIG: dict[str, Any] = {
         "sections": {
             "order": ["sec1", "sec2", "sec4", "sec3", "sec5", "sec6"],
             "enabled": {},
+            "show_duplicate_table_captions": True,
             "titles": {
                 "sec22dom": "2.2. Nombre de localisations de contrôles par domaines",
             },
+        },
+        "toc": {
+            "include_methodology": True,
         },
         "notice_methodology": {
             "title": "Notice méthodologique",
@@ -250,13 +255,6 @@ DEFAULT_PDF_PRESENTATION_CONFIG: dict[str, Any] = {
                     "when": "always",
                     "text": REALISATION,
                 },
-                {
-                    "when": "always",
-                    "text": (
-                        "Créé avec OFBilan – Auteur : Aguirre MAURIN (OFB, Service départemental de la Côte d’Or)"
-                    ),
-                    "section": "annex"
-                },
             ],
         },
         "tables": {
@@ -310,6 +308,8 @@ DEFAULT_PDF_PRESENTATION_CONFIG: dict[str, Any] = {
                 "footer_deco_height_mm": 104.5,
                 "footer_deco_margin_left_mm": 0.0,
                 "footer_deco_margin_bottom_mm": 18.0,
+                "footer_backdrop_enabled": True,
+                "footer_page_number_bold": True,
             },
             "typography": {
                 "subsections_italic": True,
@@ -319,6 +319,9 @@ DEFAULT_PDF_PRESENTATION_CONFIG: dict[str, Any] = {
             },
         },
         "blocks": {},
+        "cartographie": {
+            "max_image_pixels": 25_000_000,
+        },
     },
     "scopes": {
         "global": {
@@ -611,6 +614,38 @@ def resolve_charte_config_from_root(
     if not isinstance(effective, dict):
         return resolve_charte_config({})
     return resolve_charte_config(effective)
+
+
+def resolve_max_image_pixels(
+    root: Path | None = None,
+    effective_cfg: dict[str, Any] | None = None,
+) -> int:
+    """Retourne le plafond de pixels configuré sous `cartographie.max_image_pixels`."""
+    default_limit = int(
+        (DEFAULT_PDF_PRESENTATION_CONFIG.get("defaults") or {})
+        .get("cartographie", {})
+        .get("max_image_pixels", 25_000_000)
+    )
+    raw_val: Any = None
+    if isinstance(effective_cfg, dict):
+        carto_eff = effective_cfg.get("cartographie")
+        if isinstance(carto_eff, dict):
+            raw_val = carto_eff.get("max_image_pixels")
+    if raw_val is None:
+        try:
+            raw = load_pdf_presentation_raw_config(root if root is not None else PROJECT_ROOT)
+            defaults_carto = (raw.get("defaults") or {}).get("cartographie") or {}
+            root_carto = raw.get("cartographie") or {}
+            raw_val = defaults_carto.get("max_image_pixels", root_carto.get("max_image_pixels"))
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Repli max_image_pixels : %s", exc)
+            raw_val = None
+    try:
+        if raw_val is not None:
+            return max(1_000_000, int(raw_val))
+    except (TypeError, ValueError):
+        pass
+    return default_limit
 
 
 def resolve_sec6_methodology_config(effective_cfg: dict[str, Any]) -> dict[str, Any]:
@@ -972,9 +1007,9 @@ def should_show_placeholder(
 # ========================================================================================
 
 def normalize_dept_typography(name: str) -> str:
-    """Harmonise la typographie des noms de département (apostrophes typographiques `’`)."""
+    """Harmonise la typographie des noms de département (apostrophes typographiques `’` et traits d'union)."""
     s = str(name or "").strip()
-    s = s.replace("-d'", " d’").replace("-D'", " D’")
+    s = s.replace("-d'", "-d’").replace("-D'", "-D’")
     s = s.replace("d'", "d’").replace("D'", "D’")
     return " ".join(s.split())
 
@@ -985,6 +1020,7 @@ def get_dept_coord(dept_name: str) -> str:
     import yaml
 
     dept_key = str(dept_name).strip()
+    dept_key_ascii = dept_key.replace("’", "'")
     try:
         cfg_path = PROJECT_ROOT / "config" / "departements.yaml"
         if cfg_path.exists():
@@ -993,8 +1029,10 @@ def get_dept_coord(dept_name: str) -> str:
                 coord_map = data.get("coordination_departement", {})
                 if dept_key in coord_map:
                     return coord_map[dept_key]
-    except Exception:
-        pass
+                if dept_key_ascii in coord_map:
+                    return coord_map[dept_key_ascii]
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Repli sur exception (%s:%d) : %s", __name__, 996, exc)
     return "de la"
 
 

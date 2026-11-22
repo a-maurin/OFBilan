@@ -123,6 +123,8 @@ def load_department_gdf(
     elif code_upper.startswith("R") or echelle == "region":
         # region prefix/detection
         target_depts = get_departements_pour_perimetre("region", dept_code.lower())
+        if not target_depts and ("_" in dept_code or "," in dept_code):
+            target_depts = [normalize_dept_code(c) for c in dept_code.replace("_", " ").replace(",", " ").split() if c.strip()]
         mask = gdf[_INSEE_DEP_COL].astype(str).str.strip().str.upper().isin(target_depts)
         subset = gdf.loc[mask].copy()
     elif code_upper.startswith("BMI-") or echelle == "bmi":
@@ -192,6 +194,8 @@ def load_communes_gdf(
 
     if code_upper.startswith("R") or echelle == "region":
         target_depts = get_departements_pour_perimetre("region", dept_code.lower())
+        if not target_depts and ("_" in dept_code or "," in dept_code):
+            target_depts = [normalize_dept_code(c) for c in dept_code.replace("_", " ").replace(",", " ").split() if c.strip()]
     elif code_upper.startswith("BMI-") or echelle == "bmi":
         target_depts = get_departements_pour_perimetre("bmi", dept_code)
     else:

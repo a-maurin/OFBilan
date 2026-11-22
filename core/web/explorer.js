@@ -73,6 +73,7 @@ window.addEventListener('unhandledrejection', function (event) {
 });
 
 document.addEventListener('DOMContentLoaded', () => {
+    // ── ÉTAT GLOBAL ET VARIABLES D'INTERFACE ─────────────────────────────────
     let isUnloading = false;
     window.addEventListener('beforeunload', () => {
         isUnloading = true;
@@ -127,6 +128,7 @@ document.addEventListener('DOMContentLoaded', () => {
         'Autre': true
     };
 
+    // ── UTILITAIRES VISUELS KPI ET CATÉGORIES USAGERS ────────────────────────
     function getUsagerCategory(typeUsager) {
         if (!typeUsager) return 'Autre';
         const l = typeUsager.toLowerCase();
@@ -478,7 +480,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // Cache mémoire LRU pour les requêtes /api/data (filtres à la volée / années)
+    // ── CACHE RÉSEAU MÉMOIRE ET TRANSITIONS VISUELLES ─────────────────────────
     const DATA_CACHE_MAX_SIZE = 50;
     const dataResponseCache = new Map();
 
@@ -1016,6 +1018,7 @@ document.addEventListener('DOMContentLoaded', () => {
         })
         .catch(err => console.error('Erreur chargement version:', err));
 
+    // ── PROFILS, LISTES DE RÉFÉRENCE ET COMBOBOXES DE FILTRES ───────────────
     function updateUIForProfile() {
         clearDataResponseCache();
         const selectProfil = document.getElementById('profil-select');
@@ -2841,6 +2844,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (element) element.classList.toggle(className, add);
     }
 
+    // ── CHARGEMENT DES DONNÉES ET ÉTAT RÉSEAU (/api/data) ───────────────────
     function setGlobalLoadingState(isLoading, isError = false, errorMessage = '', territoryLabel = '') {
         const mapOverlay = document.getElementById('map-loading-overlay');
         const mapErrorBanner = document.getElementById('map-error-banner');
@@ -3113,6 +3117,7 @@ document.addEventListener('DOMContentLoaded', () => {
             });
     }
 
+    // ── RESTITUTION DES INDICATEURS ET GRAPHIQUES CHART.JS ─────────────────
     function renderLoadedData(payload) {
         if (!payload) return;
         const { resGeoUnits, rawResN, rawResN1, isSpatial, isCompare, parsedCodes } = payload;

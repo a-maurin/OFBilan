@@ -430,9 +430,9 @@ def _generate_pdf_content(
         ("sec22res", "2.4. Résultats des contrôles"),
         ("sec4", "3. Activité par type d’usager"),
         ("sec3", "4. Procédures (PEJ, PA, PVe)"),
-        ("sec31", "4.1 Procès-verbaux électroniques (PVe)"),
-        ("sec32", "4.2 Procédures d’enquête judiciaire (PEJ)"),
-        ("sec33", "4.3 Procédures administratives (PA)"),
+        ("sec31", "4.1. Procès-verbaux électroniques (PVe)"),
+        ("sec32", "4.2. Procédures d’enquête judiciaire (PEJ)"),
+        ("sec33", "4.3. Procédures administratives (PA)"),
         ("sec5map", "5. Localisation cartographique"),
         ("sec6", "6. Annexes"),
     ]
@@ -507,6 +507,7 @@ def _generate_pdf_content(
         sections_toc=sections,
         nb_pve=nb_pve,
         profile_id=profile_id,
+        effective_cfg=presentation_cfg,
     )
 
     add_standard_notice_methodology(
@@ -583,6 +584,7 @@ def _generate_pdf_content(
     registry = SectionRegistry()
     registry.register("sec1", render_sec1)
     registry.register("sec2", render_sec2_chap)  # Le YAML utilise l'ID "sec2" pour le titre de chapitre
+    registry.register("sec2_chap", render_sec2_chap)
     registry.register("sec21", render_sec21)
     registry.register("sec22", render_sec22)
     registry.register("sec22theme", render_sec22theme)

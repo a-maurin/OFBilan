@@ -17,6 +17,7 @@
 
 #
 """Chemins du projet — partagés par tous les programmes."""
+import logging
 import os
 from pathlib import Path
 
@@ -54,8 +55,8 @@ def is_network_path(path: Path) -> bool:
             try:
                 if ctypes.windll.kernel32.GetDriveTypeW(drive_root) == 4:
                     return True
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).debug("Repli sur exception (%s:%d) : %s", __name__, 57, exc)
     return False
 
 
@@ -81,8 +82,8 @@ def get_export_base_dir() -> Path:
         export_str = settings.get("systeme", {}).get("dossier_export")
         if export_str:
             return Path(export_str).expanduser()
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Repli sur exception (%s:%d) : %s", __name__, 84, exc)
     return Path.home() / "Documents" / "OFBilan_Exports"
 
 

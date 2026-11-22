@@ -123,6 +123,8 @@ defaults:
       filigrane_height_ratio: 0.50
       filigrane_align: bottom_right
       footer_deco_enabled: false
+      footer_backdrop_enabled: true
+      footer_page_number_bold: true
 
     typography:
       subsections_italic: true
@@ -136,10 +138,14 @@ defaults:
     # sec3/sec4 : identifiants historiques — sec4 = chapitre « Activité par type d'usager »,
     # sec3 = chapitre « Procédures » (numérotation PDF via titles / section_defs).
     enabled: {}
+    show_duplicate_table_captions: false
     # Surcharge optionnelle des libellés de sections par identifiant.
     titles:
       # Bilan global (sous-parties 2.x) : libellé aligné sur le tableau domaines.
       sec22dom: "2.2. Nombre de localisations de contrôles par domaines"
+
+  toc:
+    include_methodology: true
 
   notice_methodology:
     title: "Notice méthodologique"
@@ -191,13 +197,29 @@ defaults:
       font_size: 7.0
       row_padding_pt: 4.0
     usagers_x_domaine:
-      # horizontal_wrap : libellés domaine lisibles (évite la coupe des en-têtes verticaux)
+      # horizontal_wrap : libellés courts sur 2 lignes max + regroupement des domaines marginaux
       header_layout: horizontal_wrap
       header_font_size: 7.0
-      header_wrap_max_lines: 5
-      first_column_width_ratio: 0.20
+      header_wrap_max_lines: 3
+      first_column_label: "Type d’usager"
+      first_column_width_ratio: 0.28
       max_domain_columns: 14
       max_usager_rows: 15
+      group_singleton_domains: true
+      singleton_domain_max_total: 1
+      singleton_domain_label: "Autres domaines"
+      domain_short_labels:
+        "Assurer la protection des espèces animales et végétales": "Espèces protégées"
+        "Espaces protégés et protection des milieux et du cadre de vie": "Espaces protégés et milieux"
+        "Gestion qualitative de la ressource en eau": "Eau qualitative"
+        "Gestion quantitative de l'eau": "Eau quantitative"
+        "Préservation des milieux aquatiques et marins": "Milieux aquatiques"
+        "Sécurité publique et Prévention des inondations": "Sécurité et inondations"
+        "Sujets transversaux": "Sujets transversaux"
+        "Natura 2000": "Natura 2000"
+        "Hors domaine": "Hors domaine"
+        "Inactif-Police de la pêche": "Police de la pêche"
+        "Inactif-Qualité de l'eau": "Qualité de l'eau"
       overflow_note_separator: " "
       overflow_note_column_part: >-
         Domaines : {shown} colonnes affichées sur {total}
@@ -206,6 +228,24 @@ defaults:
         Types d’usagers : {rows_shown} lignes affichées sur {rows_total}
         (ordre décroissant du volume de contrôles sur les colonnes affichées).
       overflow_note_wrap: "<i>{note}</i>"
+    indicateurs_mensuels:
+      col_widths_ratios: [0.11, 0.16, 0.19, 0.24, 0.10, 0.10, 0.10]
+    resultats_usagers:
+      first_col_ratio: 0.26
+      col_widths_ratios: [0.26, 0.08, 0.07, 0.085, 0.065, 0.095, 0.07, 0.075, 0.065, 0.065, 0.07]
+      wrap_max_lines: 3
+      header_font_size: 7.2
+      header_aliases:
+        "% conforme": "% conf."
+        "% infraction": "% infr."
+        "% manquement": "% manq."
+        "En attente": "Attente"
+        "% en attente": "% att."
+        "% du total": "% total"
+    natinf:
+      wrap_max_lines: 3
+    themes_domaine:
+      wrap_max_lines: 3
 
   blocks:
     sec2:
@@ -280,6 +320,15 @@ defaults:
     sec6:
       show_methodology: true
       show_glossary: true
+      show_sources_traceability: true
+      sources_traceability_filter_year: true
+
+  charts:
+    resultats_domaine_type: "bar_horizontal_stacked"
+    pie:
+      legend_position: "right"
+    stacked_bar:
+      min_segment_label_ratio: 0.045
 
   sections_enrichies:
     brochure:
@@ -338,6 +387,8 @@ defaults:
         note_fontsize: 5.5
         mini_map_cbar_fontsize: 6.5
         mini_map_fallback_fontsize: 8.0
+  cartographie:
+    max_image_pixels: 25000000
 
 scopes:
   global:
@@ -351,14 +402,13 @@ scopes:
         sec2_chap: "2. Contrôles et procédures"
         sec22: "2.2. Répartition de l'activité par domaines (contrôles + PEJ)"
         sec4: "3. Activité par type d’usager"
-        sec41: "3.1. Thème de contrôle par type d'usager"
-        sec42: "3.2. Résultats des contrôles par type d'usager"
-        sec43: "3.3. Procédures d'enquête judiciaire (PEJ) par type d'usager"
-        sec44: "3.4. Procédures administratives (PA) par type d'usager"
+        sec42: "3.1. Résultats des contrôles par type d'usager"
+        sec43: "3.2. Procédures d'enquête judiciaire (PEJ) par type d'usager"
+        sec44: "3.3. Procédures administratives (PA) par type d'usager"
         sec3: "4. Procédures (PEJ, PA, PVe)"
-        sec31: "4.1 Procès-verbaux électroniques (PVe)"
-        sec32: "4.2 Procédures d’enquête judiciaire (PEJ)"
-        sec33: "4.3 Procédures administratives (PA)"
+        sec31: "4.1. Procès-verbaux électroniques (PVe)"
+        sec32: "4.2. Procédures d’enquête judiciaire (PEJ)"
+        sec33: "4.3. Procédures administratives (PA)"
 
   thematique:
     title:
@@ -611,6 +661,8 @@ profiles:
         show_detail_table: false
       sec33:
         show_detail_table: false
+      sec6:
+        show_sources_traceability: false
 
 # Sections « propres » à un moteur (l'autre moteur les désactive par défaut).
 feature_registry:

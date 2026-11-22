@@ -158,6 +158,22 @@ def build_usagers_x_domaine_pdf_rows(
     col_sums = {c: int(df[c].sum()) for c in domain_cols_all}
     ordered_domains = sorted(domain_cols_all, key=lambda c: col_sums[c], reverse=True)
 
+    if bool(cfg.get("group_singleton_domains", False)):
+        try:
+            max_singleton = int(cfg.get("singleton_domain_max_total", 1))
+        except (TypeError, ValueError):
+            max_singleton = 1
+        singleton_cols = [c for c in ordered_domains if col_sums[c] <= max_singleton]
+        if len(singleton_cols) >= 2:
+            kept_cols = [c for c in ordered_domains if c not in set(singleton_cols)]
+            other_lbl = str(cfg.get("singleton_domain_label") or "Autres domaines").strip()
+            if other_lbl and other_lbl not in kept_cols:
+                df[other_lbl] = df[singleton_cols].sum(axis=1)
+                ordered_domains = kept_cols + [other_lbl]
+            elif other_lbl in kept_cols:
+                df[other_lbl] = df[other_lbl] + df[singleton_cols].sum(axis=1)
+                ordered_domains = kept_cols
+
     max_dom = cfg.get("max_domain_columns")
     if max_dom is None or (isinstance(max_dom, (int, float)) and int(max_dom) <= 0):
         max_dom_eff = len(ordered_domains)
@@ -181,7 +197,11 @@ def build_usagers_x_domaine_pdf_rows(
     df = df.head(max_rows_eff)
     n_rows_shown = len(df)
 
-    header = [id_col] + [str(c) for c in shown_domains]
+    first_hdr = str(cfg.get("first_column_label") or id_col)
+    short_map = cfg.get("domain_short_labels")
+    if not isinstance(short_map, dict):
+        short_map = {}
+    header = [first_hdr] + [str(short_map.get(str(c), c)) for c in shown_domains]
     tbl: list[list[str]] = [header]
     for _, row in df.iterrows():
         tbl.append([str(row[id_col])] + [str(int(row[c])) for c in shown_domains])

@@ -334,8 +334,8 @@ def _apply_single_legend(layout: Any, legend_cfg: LayoutLegendDefaultsConfig) ->
             if leg is primary:
                 try:
                     leg.setVisibility(True)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Repli sur exception (%s:%d) : %s", __name__, 337, exc)
             else:
                 try:
                     leg.setVisibility(False)
@@ -362,8 +362,8 @@ def _find_scalebar(layout: Any, map_item: Any) -> Any:
     map_uuid = ""
     try:
         map_uuid = map_item.uuid() if map_item else ""
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 365, exc)
     bars = [it for it in layout.items() if isinstance(it, QgsLayoutItemScaleBar)]
     if not bars:
         return None
@@ -445,8 +445,8 @@ def apply_layout_defaults(
                             pos = item.positionWithUnits()
                             if pos.y() > original_height - 70:
                                 item.attemptMove(QgsLayoutPoint(pos.x(), pos.y() + delta_y, pos.units()))
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.debug("Repli sur exception (%s:%d) : %s", __name__, 448, exc)
 
                 page.setPageSize(QgsLayoutSize(template.page.width_mm, template.page.height_mm, QgsUnitTypes.LayoutMillimeters))
         except Exception as exc:

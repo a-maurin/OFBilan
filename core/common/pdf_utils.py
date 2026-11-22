@@ -103,6 +103,7 @@ def wrap_plain_text_for_pdf_paragraph(
     *,
     wrap_width: int = 36,
     max_lines: int = 16,
+    break_long_words: bool = False,
 ) -> str:
     """Prépare du texte pour un composant ReportLab `Paragraph` avec découpe contrôlée par saut de ligne `<br/>`."""
     raw = " ".join(str(value or "").split())
@@ -111,8 +112,8 @@ def wrap_plain_text_for_pdf_paragraph(
     lines = textwrap.wrap(
         raw,
         width=max(8, int(wrap_width)),
-        break_long_words=True,
-        break_on_hyphens=True,
+        break_long_words=break_long_words,
+        break_on_hyphens=break_long_words,
     )
     if len(lines) > int(max_lines):
         lines = lines[: int(max_lines)]
@@ -128,6 +129,23 @@ def _header_wrap_chars_for_col(col_width_pt: float, font_size: float) -> int:
     except Exception:
         char_w = float(font_size) * 0.55
     return max(8, int((float(col_width_pt) - 12.0) / max(char_w, 1.0)))
+
+
+def wrap_cell_for_col_width(
+    value: object,
+    col_width_pt: float,
+    *,
+    font_size: float = 8.0,
+    max_lines: int = 3,
+) -> str:
+    """Formate un texte de cellule avec retour à la ligne naturel borné à `max_lines` selon la largeur de colonne."""
+    wrap_chars = _header_wrap_chars_for_col(float(col_width_pt), float(font_size))
+    return wrap_plain_text_for_pdf_paragraph(
+        value,
+        wrap_width=max(12, wrap_chars),
+        max_lines=max(1, int(max_lines)),
+        break_long_words=False,
+    )
 
 
 # ========================================================================================

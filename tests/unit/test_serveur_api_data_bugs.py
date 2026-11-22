@@ -185,4 +185,84 @@ def test_api_data_project_root_scope():
     source = inspect.getsource(handler_cls.do_POST)
     assert "project_root = PROJECT_ROOT" in source
 
+
+def test_api_data_usagers_controles_excludes_pej(tmp_path):
+    """Vérifie que /api/data ne rajoute pas les PEJ aux effectifs d'usagers contrôlés."""
+    import io
+    import json
+    import pandas as pd
+    from types import SimpleNamespace
+    from core.web._serveur_api_data import handle_api_data
+
+    df_pts = pd.DataFrame([
+        {
+            "dc_id": "1",
+            "date_ctrl": "2026-03-10",
+            "type_usager": "Collectivité",
+            "resultat": "Conforme",
+            "domaine": "Chasse",
+            "theme": "Chasse",
+            "num_depart": "16",
+            "lat": 45.6,
+            "lon": 0.15,
+        },
+        {
+            "dc_id": "2",
+            "date_ctrl": "2026-03-11",
+            "type_usager": "Entreprise",
+            "resultat": "Infraction",
+            "domaine": "Eau",
+            "theme": "Eau",
+            "num_depart": "16",
+            "lat": 45.7,
+            "lon": 0.16,
+        },
+    ])
+    df_pej = pd.DataFrame([
+        {"DC_ID": "2", "DATE_REF": "2026-03-11", "type_usager": "Entreprise", "DOMAINE": "Eau", "THEME": "Eau"},
+        {"DC_ID": "99", "DATE_REF": "2026-03-12", "type_usager": "Particulier", "DOMAINE": "Eau", "THEME": "Eau"},
+    ])
+    payload = json.dumps({
+        "profil": "global",
+        "date-deb": "2026-01-01",
+        "date-fin": "2026-11-13",
+        "echelle": "departement",
+        "code": "16",
+    }).encode("utf-8")
+
+    out_buf = io.BytesIO()
+    handler = SimpleNamespace(
+        headers={"Content-Length": str(len(payload))},
+        rfile=io.BytesIO(payload),
+        wfile=out_buf,
+        send_response=lambda code: None,
+        send_header=lambda k, v: None,
+        end_headers=lambda: None,
+    )
+    srv = SimpleNamespace(
+        IS_DEBUG=False,
+        PROJECT_ROOT=tmp_path,
+        log_server=lambda *a, **kw: None,
+        _apply_commune_centroids_fallback=lambda *a, **kw: None,
+        _extract_directeur_enquete=lambda *a, **kw: "",
+        clean_nan=serveur_mod.clean_nan,
+    )
+
+    with (
+        patch("core.chemins_projet.get_app_data_dir", return_value=tmp_path),
+        patch("core.common.chargeurs_donnees.load_point_ctrl", return_value=df_pts),
+        patch("core.common.chargeurs_donnees.load_pej", return_value=df_pej),
+        patch("core.common.chargeurs_donnees.load_pa", return_value=pd.DataFrame()),
+        patch("core.common.chargeurs_donnees.load_pve", return_value=pd.DataFrame()),
+        patch("core.engine.orchestrateur_profils.load_profile_config", return_value={"id": "global", "pipeline": "global"}),
+    ):
+        handle_api_data(handler, tmp_path, srv)
+
+    resp = json.loads(out_buf.getvalue().decode("utf-8"))
+    assert resp["stats"]["total_controles"] == 2
+    assert resp["stats"]["total_pej"] == 2
+    assert resp["stats"]["total_usagers_controles"] == 2
+    assert resp["charts"]["usagers"] == {"Collectivité": 1, "Entreprise": 1}
+
+
 

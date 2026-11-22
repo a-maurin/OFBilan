@@ -638,5 +638,70 @@ def test_resolve_pdf_presentation_config_palette_and_styles():
     assert reg_sty.get("title_fontsize") == 8.5
 
 
+def test_build_usagers_x_domaine_groups_singletons_and_short_labels() -> None:
+    """Vérifie le regroupement des domaines singleton et les libellés courts pilotés par YAML."""
+    import pandas as pd
+    from core.common.pdf_usagers_domaine_table import build_usagers_x_domaine_pdf_rows
+
+    df = pd.DataFrame(
+        [
+            {
+                "type_usager": "Particulier",
+                "Police de la chasse": 10,
+                "Domaine Rare A": 1,
+                "Domaine Rare B": 1,
+                "total": 12,
+            }
+        ]
+    )
+    tbl, _ = build_usagers_x_domaine_pdf_rows(
+        df,
+        tables_layout={
+            "usagers_x_domaine": {
+                "first_column_label": "Type d’usager",
+                "group_singleton_domains": True,
+                "singleton_domain_max_total": 1,
+                "singleton_domain_label": "Autres domaines",
+                "domain_short_labels": {"Police de la chasse": "Chasse"},
+            }
+        },
+    )
+    assert tbl[0] == ["Type d’usager", "Chasse", "Autres domaines"]
+    assert tbl[1] == ["Particulier", "10", "2"]
+
+
+def test_diffusion_externe_disables_sources_traceability_and_global_renumbering() -> None:
+    """Vérifie la hiérarchie YAML globale (3.1–3.3, 4.1.–4.3.) et le masquage traçabilité externe."""
+    root = Path(__file__).resolve().parents[2]
+    res_ext = resolve_pdf_presentation_config(
+        root, scope="global", gabarit_id="gabarit_defaut", diffusion="externe"
+    )
+    eff_ext = res_ext["effective"]
+    titles = eff_ext.get("sections", {}).get("titles", {})
+    assert titles.get("sec42", "").startswith("3.1.")
+    assert titles.get("sec43", "").startswith("3.2.")
+    assert titles.get("sec44", "").startswith("3.3.")
+    assert titles.get("sec31", "").startswith("4.1.")
+    assert eff_ext.get("blocks", {}).get("sec6", {}).get("show_sources_traceability") is False
+
+    res_int = resolve_pdf_presentation_config(
+        root, scope="global", gabarit_id="gabarit_defaut", diffusion="interne"
+    )
+    eff_int = res_int["effective"]
+    assert eff_int.get("blocks", {}).get("sec6", {}).get("show_sources_traceability") is True
+
+
+def test_normalize_dept_typography_preserves_hyphen() -> None:
+    """Vérifie la conservation du trait d'union dans Côte-d’Or."""
+    from core.common.pdf_presentation_config import (
+        format_perimetre_title_label,
+        normalize_dept_typography,
+    )
+
+    typo = normalize_dept_typography("Côte-d'Or")
+    assert typo == "Côte-d’Or"
+    assert format_perimetre_title_label("departement", typo) == "Département de la Côte-d’Or"
+
+
 
 

@@ -46,6 +46,41 @@ cible: les_deux
 title:
   line2_mode: auto
 
+sections:
+  show_duplicate_table_captions: false
+
+toc:
+  include_methodology: true
+
+tables:
+  usagers_x_domaine:
+    header_layout: horizontal_wrap
+    header_font_size: 7.0
+    header_wrap_max_lines: 3
+    first_column_label: "Type d’usager"
+    first_column_width_ratio: 0.28
+    group_singleton_domains: true
+    singleton_domain_max_total: 1
+    singleton_domain_label: "Autres domaines"
+  indicateurs_mensuels:
+    col_widths_ratios: [0.11, 0.16, 0.19, 0.24, 0.10, 0.10, 0.10]
+  resultats_usagers:
+    first_col_ratio: 0.26
+    col_widths_ratios: [0.26, 0.08, 0.07, 0.085, 0.065, 0.095, 0.07, 0.075, 0.065, 0.065, 0.07]
+    wrap_max_lines: 3
+    header_font_size: 7.2
+  natinf:
+    wrap_max_lines: 3
+  themes_domaine:
+    wrap_max_lines: 3
+
+charts:
+  resultats_domaine_type: "bar_horizontal_stacked"
+  pie:
+    legend_position: "right"
+  stacked_bar:
+    min_segment_label_ratio: 0.045
+
 cartographie:
   items_masques_brochure:
     - titre_principal
@@ -117,6 +152,9 @@ sections_enrichies:
       mini_map_fallback_fontsize: 8.0
   brochure:
     page2_colonnes_ratio: 0.50
+    page1_strict_single_page: true
+    page1_map_overhead_mm: 16.5
+    page1_safety_margin_mm: 2.0
     pve_table_colonnes: "natinf_detail"
     libelle_total_repressif: "Total"
     libelle_total_pve: "Total PVe"

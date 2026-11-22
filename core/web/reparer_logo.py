@@ -16,6 +16,7 @@
 # de l'auteur original (Aguirre MAURIN).
 
 #
+import logging
 import os
 from pathlib import Path
 
@@ -34,8 +35,8 @@ def generer_logo_blanc():
             src_mtime = src_path.stat().st_mtime
             if src_mtime <= local_dst_path.stat().st_mtime and src_mtime <= dst_path.stat().st_mtime:
                 return True
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Repli sur exception (%s:%d) : %s", __name__, 37, exc)
         
     try:
         content = src_path.read_text(encoding="utf-8")
@@ -68,8 +69,8 @@ def generer_favicon_ico() -> bool:
         try:
             if png_path.stat().st_mtime <= ico_path.stat().st_mtime:
                 return True
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Repli sur exception (%s:%d) : %s", __name__, 71, exc)
 
     try:
         from PIL import Image

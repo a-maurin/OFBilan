@@ -48,6 +48,68 @@ def validate_post_generation_assertions(ctx: Any) -> list[str]:
         if total_res > nb_loc and nb_loc > 0:
             errors.append(f"Incohérence : total des résultats ({total_res}) > localisations ({nb_loc}).")
 
+    # Contrôles sur les CSV générés (maillage <= 100 %, périmètre, cœur vs AOA PNF)
+    out_dir = getattr(ctx, "out_dir", None)
+    profile = getattr(ctx, "profile", None) or {}
+    restrict_geo = str(profile.get("restrict_geo") or "").strip().lower() if isinstance(profile, dict) else ""
+
+    if out_dir is not None:
+        import pandas as pd
+        out_path = Path(out_dir)
+
+        csv_maillage = out_path / "maillage_communes_dept.csv"
+        if csv_maillage.is_file():
+            try:
+                df_m = pd.read_csv(csv_maillage, sep=";", encoding="utf-8")
+                if not df_m.empty and "pct_maillage" in df_m.columns:
+                    over = df_m[pd.to_numeric(df_m["pct_maillage"], errors="coerce") > 100.0]
+                    for _, row in over.iterrows():
+                        errors.append(
+                            f"Maillage communal aberrant (> 100 %) pour le département {row.get('departement', '?')} : "
+                            f"{row.get('communes_controlees', '?')}/{row.get('total_communes', '?')} ({row.get('pct_maillage', '?')} %)."
+                        )
+            except Exception as exc:
+                logger.debug("Lecture maillage_communes_dept.csv impossible pour l'audit : %s", exc)
+
+        csv_region = out_path / "region_detail_par_dept.csv"
+        if csv_region.is_file():
+            try:
+                df_r = pd.read_csv(csv_region, sep=";", encoding="utf-8")
+                if not df_r.empty and "departement" in df_r.columns:
+                    if restrict_geo == "pnf":
+                        from core.common.utilitaires_metier import get_pnf_departements
+                        allowed_depts = {str(d).strip().zfill(2) for d in get_pnf_departements(profile)}
+                        found_depts = {str(d).strip().split(".")[0].zfill(2) for d in df_r["departement"].dropna().unique()}
+                        extra = sorted(found_depts - allowed_depts)
+                        if extra:
+                            errors.append(f"Département(s) hors périmètre PNF détecté(s) : {', '.join(extra)}.")
+                    if "nb_localisations" in df_r.columns:
+                        sum_loc_dept = int(pd.to_numeric(df_r["nb_localisations"], errors="coerce").fillna(0).sum())
+                        nb_loc = int(getattr(ctx, "nb_localisations", 0) or 0)
+                        if nb_loc > 0 and sum_loc_dept > 0 and nb_loc > sum_loc_dept * 1.5 and (nb_loc - sum_loc_dept) > 50:
+                            errors.append(
+                                f"Écart de périmètre suspect : {nb_loc} localisations globales contre {sum_loc_dept} ventilées par département."
+                            )
+            except Exception as exc:
+                logger.debug("Lecture region_detail_par_dept.csv impossible pour l'audit : %s", exc)
+
+        if restrict_geo == "pnf":
+            total_act = sum(
+                int(getattr(ctx, k, 0) or 0)
+                for k in ("nb_localisations", "nb_pej", "nb_pa", "nb_pve")
+            )
+            csv_coeur = out_path / "pnf_coeur_vs_aoa.csv"
+            if total_act > 0:
+                if not csv_coeur.is_file():
+                    errors.append("Fichier pnf_coeur_vs_aoa.csv absent sur un profil PNF avec activité.")
+                else:
+                    try:
+                        df_c = pd.read_csv(csv_coeur, sep=";", encoding="utf-8")
+                        if df_c.empty:
+                            errors.append("Fichier pnf_coeur_vs_aoa.csv vide sur un profil PNF avec activité.")
+                    except Exception as exc:
+                        errors.append(f"Fichier pnf_coeur_vs_aoa.csv illisible : {exc}")
+
     if errors:
         for err in errors:
             logger.warning("Assertion de cohérence échouée : %s", err)

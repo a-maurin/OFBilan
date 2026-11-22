@@ -17,13 +17,13 @@
 
 # Configuration des sources dynamiques selon les couches affichées
 sources_mapping:
-  "PNForet": "MNHN \\ INPN"
-  "Coeur": "MNHN \\ INPN"
-  "AOA": "MNHN \\ INPN"
-  "Natura": "MNHN \\ INPN"
-  "eau": "SANDRE \\ BDCarthage"
-  "hydro": "SANDRE \\ BDCarthage"
-  "bassin": "SANDRE \\ BDCarthage"
+  "PNForet": "MNHN / INPN"
+  "Coeur": "MNHN / INPN"
+  "AOA": "MNHN / INPN"
+  "Natura": "MNHN / INPN"
+  "eau": "SANDRE / BDCarthage"
+  "hydro": "SANDRE / BDCarthage"
+  "bassin": "SANDRE / BDCarthage"
 
 # Configuration du style graphique du bandeau de sources
 style:

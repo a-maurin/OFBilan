@@ -105,6 +105,7 @@ def add_standard_cover_and_toc(
     sections_toc: list[tuple[str, str]],
     nb_pve: int = 0,
     profile_id: str | None = None,
+    effective_cfg: dict | None = None,
 ) -> dict:
     """Génère la page de couverture officielle de l'OFB puis insère le sommaire cliquable."""
     title_page_cfg = resolve_title_page_config(
@@ -119,7 +120,14 @@ def add_standard_cover_and_toc(
         subtitle=cover_subtitle,
         title_page_config=title_page_cfg,
     )
-    builder.add_toc(sections_toc)
+    toc_entries = list(sections_toc)
+    toc_cfg = (effective_cfg or {}).get("toc") if isinstance(effective_cfg, dict) else {}
+    include_methodology = bool(toc_cfg.get("include_methodology", True)) if isinstance(toc_cfg, dict) else True
+    if include_methodology and not any(sid == "notice_methodo" for sid, _ in toc_entries):
+        notice_cfg = resolve_notice_methodology_config(effective_cfg or {})
+        notice_title = str(notice_cfg.get("title", "Notice méthodologique")).strip() or "Notice méthodologique"
+        toc_entries.insert(0, ("notice_methodo", notice_title))
+    builder.add_toc(toc_entries)
     return title_page_cfg
 
 

@@ -92,11 +92,14 @@ def check_coherence(strict: bool = False) -> tuple[list[str], list[str]]:
                                 f"widget map référence map_id '{map_id}' absent de profils_cartes.yaml"
                             )
 
-        # 2. Vérification de l'ordre des sections
+        # 2. Vérification de l'ordre des sections (ou grille déclarative équivalente)
         sections = g_data.get("sections", {})
         order = sections.get("order", []) if isinstance(sections, dict) else []
-        if not order:
-            warnings.append(f"[WARNING] Gabarit '{g_path.name}' ne déclare aucun ordre de section ('sections.order').")
+        if not order and not pages:
+            warnings.append(
+                f"[WARNING] Gabarit '{g_path.name}' ne déclare ni ordre de section ('sections.order') "
+                "ni grille de pages ('layout_grid.pages')."
+            )
 
     # 3. Vérification des profils de bilan analytiques
     profils_dir = ROOT_DIR / "config" / "profils_bilan"

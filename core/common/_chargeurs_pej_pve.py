@@ -1,0 +1,953 @@
+# Copyright (C) 2026 Aguirre MAURIN
+#
+# Ce programme est un logiciel libre : vous pouvez le redistribuer et/ou le modifier
+# selon les termes de la Licence Publique Générale GNU (GPL) telle que publiée par
+# la Free Software Foundation, version 3 de la licence, ou (à votre choix) toute version ultérieure.
+#
+# CONDITIONS SUPPLÉMENTAIRES D'ATTRIBUTION (SECTION 7(b) DE LA GPL v3) :
+# Conformément à la section 7(b) de la GNU GPL v3, vous devez expressément conserver
+# intactes et lisibles toutes les mentions d'auteur, notices de copyright et la présente
+# clause dans chaque fichier source ou interface utilisateur redistribué. Toute version modifiée
+# doit clairement indiquer qu'elle a été altérée et ne doit en aucun cas supprimer le nom
+# de l'auteur original (Aguirre MAURIN).
+
+"""Chargeurs spécialisés PVe, points infractions PEJ et référentiels NATINF."""
+from __future__ import annotations
+
+import logging
+import re
+import sys
+from pathlib import Path
+from typing import List, Optional, Union
+
+import numpy as np
+import pandas as pd
+
+from core.chemins_projet import ref_programme
+from core.common.utilitaires_metier import filtre_periode
+
+logger = logging.getLogger(__name__)
+
+
+def _cd():
+    """Résout le module parent dynamiquement pour préserver les monkeypatches de tests."""
+    mod = sys.modules.get("core.common.chargeurs_donnees")
+    if mod is None:
+        import core.common.chargeurs_donnees as mod
+    return mod
+
+
+def load_natinf_ref(root: Path) -> pd.DataFrame:
+    """Charge le référentiel NATINF pour libeller les exports."""
+    for path in (
+        ref_programme(root) / "tables_reference" / "liste_natinf.csv",
+        ref_programme(root) / "tables_reference" / "liste-natinf-avril2023.csv",
+        root / "data" / "sources" / "liste_natinf.csv",
+        root / "data" / "sources" / "liste-natinf-avril2023.csv",
+    ):
+        if not path.exists():
+            continue
+        try:
+            raw = path.read_text(encoding="utf-8", errors="ignore")
+            sep = ";" if ";" in raw.split("\n")[0] else ","
+            df = pd.read_csv(path, sep=sep, dtype=str, encoding="utf-8", on_bad_lines="skip")
+            for c in ("Numéro NATINF", "numero_natinf", "NATINF", "natinf"):
+                if c in df.columns:
+                    df = df.rename(columns={c: "numero_natinf"})
+                    break
+            if "numero_natinf" not in df.columns:
+                continue
+            nature_col = None
+            qualif_col = None
+            for c in df.columns:
+                cl = c.lower()
+                if c == "numero_natinf":
+                    continue
+                if "nature de l'infraction" in cl:
+                    nature_col = c
+                elif "qualification de l'infraction" in cl:
+                    qualif_col = c
+            if nature_col:
+                df = df.rename(columns={nature_col: "nature_infraction"})
+            if qualif_col:
+                df = df.rename(columns={qualif_col: "qualification_infraction"})
+            lib_col = None
+            if "qualification_infraction" in df.columns:
+                df["libelle_natinf"] = df["qualification_infraction"].fillna("")
+            else:
+                for c in df.columns:
+                    if c == "numero_natinf":
+                        continue
+                    if "nature" in c.lower() or "infraction" in c.lower():
+                        lib_col = c
+                        break
+                if lib_col:
+                    df = df.rename(columns={lib_col: "libelle_natinf"})
+            if "libelle_natinf" not in df.columns:
+                df["libelle_natinf"] = ""
+            out_cols = ["numero_natinf", "libelle_natinf"]
+            if "nature_infraction" in df.columns:
+                out_cols.append("nature_infraction")
+            if "qualification_infraction" in df.columns:
+                out_cols.append("qualification_infraction")
+            return df[out_cols].drop_duplicates()
+        except Exception:
+            continue
+    return pd.DataFrame(columns=["numero_natinf", "libelle_natinf"])
+
+
+def load_concordance_natinf_snc(root: Path) -> pd.DataFrame:
+    """
+    Charge la table de concordance des NATINF pour la source PVe :
+    (numero_natinf -> domaine_snc, theme_snc, action_snc).
+    Fichier recherché en priorité dans ref/programme/tables_reference/concordance_natinf_snc.csv.
+    """
+    for path in (
+        ref_programme(root) / "tables_reference" / "concordance_natinf_snc.csv",
+        ref_programme(root) / "concordance_natinf_snc.csv",
+        root / "data" / "ref" / "concordance_natinf_snc.csv",
+    ):
+        if not path.exists():
+            continue
+        try:
+            raw = path.read_text(encoding="utf-8", errors="ignore")
+            sep = ";" if ";" in raw.split("\n")[0] else ","
+            df = pd.read_csv(path, sep=sep, dtype=str, encoding="utf-8", on_bad_lines="skip")
+            if "numero_natinf" in df.columns:
+                df["numero_natinf"] = df["numero_natinf"].astype(str).str.strip().str.lstrip("0")
+                return df
+        except Exception:
+            continue
+    return pd.DataFrame(columns=["numero_natinf", "libelle_natinf", "domaine_snc", "theme_snc", "action_snc", "statut"])
+
+
+def enrich_pve_positions_from_pnf_commune_centroids(
+    root: Path,
+    df: pd.DataFrame,
+    *,
+    log: Optional[logging.Logger] = None,
+) -> pd.DataFrame:
+    """
+    Attache des coordonnées WGS84 fiables aux PVe : jointure ``INF-INSEE`` avec
+    ``ref/programme/sig/communes_pnf/communes_PNF_centroides.shp`` (colonnes ``long_centr`` /
+    ``lat_centro`` en degrés).
+    """
+    lg = log or logger
+    if df is None or df.empty or "INF-INSEE" not in df.columns:
+        return df
+
+    shp = ref_programme(root) / "sig" / "communes_pnf" / "communes_PNF_centroides.shp"
+    if not shp.exists():
+        lg.debug(
+            "Centroïdes communes PNF absents (%s) — coordonnées PVe non dérivées du référentiel.",
+            shp,
+        )
+        return df
+
+    try:
+        cen = _cd().gpd.read_file(shp)
+    except Exception as e:
+        lg.warning("Lecture centroïdes PNF impossible (%s) : %s", shp, e)
+        return df
+
+    if cen.empty or "INSEE_COM" not in cen.columns:
+        return df
+
+    lon_col = "long_centr" if "long_centr" in cen.columns else None
+    lat_col = "lat_centro" if "lat_centro" in cen.columns else None
+    if lon_col is None or lat_col is None:
+        lg.warning(
+            "Shapefile centroïdes PNF : colonnes long_centr / lat_centro introuvables."
+        )
+        return df
+
+    cen_small = cen[["INSEE_COM", lon_col, lat_col]].copy()
+    cen_small["INSEE_COM"] = (
+        cen_small["INSEE_COM"]
+        .astype(str)
+        .str.extract(r"(\d{1,5})", expand=False)
+        .fillna("")
+        .str.zfill(5)
+    )
+    cen_small = cen_small.drop_duplicates(subset=["INSEE_COM"], keep="first")
+    cen_small = cen_small.rename(columns={lon_col: "_lon_cent", lat_col: "_lat_cent"})
+
+    out = df.copy()
+    out["_insee_pve"] = (
+        out["INF-INSEE"]
+        .astype(str)
+        .str.extract(r"(\d{1,5})", expand=False)
+        .fillna("")
+        .str.zfill(5)
+    )
+    merged = out.merge(cen_small, left_on="_insee_pve", right_on="INSEE_COM", how="left")
+    ok = merged["_lon_cent"].notna() & merged["_lat_cent"].notna()
+    n = int(ok.sum())
+    if n:
+        lon = pd.to_numeric(merged.loc[ok, "_lon_cent"], errors="coerce")
+        lat = pd.to_numeric(merged.loc[ok, "_lat_cent"], errors="coerce")
+        for col in ("x", "y", "inf_gps_long", "inf_gps_lat"):
+            if col in merged.columns:
+                merged[col] = pd.to_numeric(merged[col], errors="coerce")
+            else:
+                merged[col] = pd.Series(float("nan"), index=merged.index, dtype="float64")
+        merged.loc[ok, "x"] = lon
+        merged.loc[ok, "y"] = lat
+        merged.loc[ok, "inf_gps_long"] = lon
+        merged.loc[ok, "inf_gps_lat"] = lat
+        lg.info(
+            "PVe : %s ligne(s) géolocalisées au centroïde commune PNF (jointure INF-INSEE).",
+            n,
+        )
+    drop_cols = [c for c in ("_insee_pve", "INSEE_COM", "_lon_cent", "_lat_cent") if c in merged.columns]
+    merged = merged.drop(columns=drop_cols, errors="ignore")
+    return merged
+
+
+def _filter_pve_perimetre(
+    df: pd.DataFrame,
+    echelle: Optional[str],
+    code: Optional[str],
+) -> pd.DataFrame:
+    """Applique le filtre territorial (BMI ou liste de départements) sur un DataFrame PVe."""
+    if echelle is None or code is None:
+        return df
+    from core.common.utilitaires_metier import get_bmi_filters, get_departements_pour_perimetre
+
+    echelle_norm = str(echelle).strip().lower()
+    if echelle_norm == "bmi" and "nom_site" in df.columns:
+        bmi_filters = get_bmi_filters(code)
+        nom_site_val = str(bmi_filters.get("nom_site_pve", "BMI")).upper()
+
+        def _clean_str(s):
+            if pd.isna(s):
+                return ""
+            txt = str(s).upper().replace("Ô", "O").replace("ô", "o").replace("-", " ")
+            return re.sub(r"\s+", " ", txt).strip()
+
+        keywords_pve_yaml = bmi_filters.get("keywords_pve", [])
+        if keywords_pve_yaml:
+            keywords_to_find = [str(k).upper() for k in keywords_pve_yaml]
+        else:
+            nom_site_val_clean = _clean_str(nom_site_val)
+            keywords_to_find = [
+                w for w in nom_site_val_clean.split() if w not in ["POLE", "DE", "ET", "LA", "LE", "DU", "DES"]
+            ]
+
+        nom_site_col = df["nom_site"].apply(_clean_str)
+        mask = nom_site_col.apply(lambda x: all(k in x for k in keywords_to_find))
+        return df[mask].copy()
+
+    if echelle_norm != "bmi":
+        dept_codes = get_departements_pour_perimetre(echelle, code)
+        dept_col = "INF-DEPART" if "INF-DEPART" in df.columns else "INF-DEPARTEMENT"
+        if dept_col in df.columns and dept_codes and "FR" not in dept_codes:
+            return df[df[dept_col].astype(str).str.strip().isin(dept_codes)].copy()
+
+    return df
+
+
+def load_pve(
+    root: Path,
+    echelle: Optional[str] = None,
+    code: Optional[str] = None,
+    date_deb: Optional[Union[str, pd.Timestamp]] = None,
+    date_fin: Optional[Union[str, pd.Timestamp]] = None,
+) -> pd.DataFrame:
+    """
+    Charge le tableau Stats_PVe_OFB (format .csv, .ods ou .xlsx) et homogénéise
+    les principales colonnes utilisées dans les analyses/cartes.
+    """
+    cd = _cd()
+    if cd._SESSION_CACHE["active"] and cd._SESSION_CACHE["pve"] is not None:
+        df = cd._SESSION_CACHE["pve"].copy()
+        df = _filter_pve_perimetre(df, echelle, code)
+        date_col = "INF-DATE-MIF" if "INF-DATE-MIF" in df.columns else ("INF-DATE-INTG" if "INF-DATE-INTG" in df.columns else None)
+        if date_deb is not None and date_fin is not None and date_col is not None:
+            df = filtre_periode(df, date_col, pd.to_datetime(date_deb), pd.to_datetime(date_fin))
+        return df
+
+    sources = root / "data" / "sources"
+    if not sources.exists():
+        raise FileNotFoundError(f"Le dossier sources n'existe pas : {sources}")
+
+    candidates: List[Path] = []
+    for ext in (".csv", ".ods", ".xlsx"):
+        candidates.extend(sources.glob(f"Stats_PVe_OFB*{ext}"))
+    if not candidates:
+        raise FileNotFoundError(
+            f"Aucun fichier Stats_PVe_OFB*.csv, *.ods ou *.xlsx trouvé dans {sources}."
+        )
+    path = max(candidates, key=lambda p: p.stat().st_mtime)
+
+    sig = cd._compute_files_signature([path])
+    is_national_full = (echelle is None or str(echelle).lower() == "national") and (code is None or code == "FR") and date_deb is None and date_fin is None
+    if is_national_full:
+        cached_df = cd._load_disk_cache(root, "pve_national", sig)
+        if cached_df is not None:
+            return cached_df.copy()
+
+    if path in cd._PVE_RAW_CACHE:
+        df = cd._PVE_RAW_CACHE[path].copy()
+    else:
+        raw_key = f"pve_raw_{path.stem}"
+        cached_df = cd._load_disk_cache(root, raw_key, sig)
+        if cached_df is not None:
+            df = cached_df.copy()
+        else:
+            suffix = path.suffix.lower()
+            if suffix == ".csv":
+                df = pd.read_csv(path, sep=";", dtype=str, encoding="latin1")
+            elif suffix == ".ods":
+                df = cd._read_spreadsheet(path)
+            else:
+                df = pd.read_excel(path, dtype=str, engine="openpyxl")
+
+            if "INF-INSEE" in df.columns:
+                df["INF-INSEE"] = (
+                    df["INF-INSEE"]
+                    .astype(str)
+                    .str.extract(r"(\d{1,5})", expand=False)
+                    .fillna("")
+                    .str.zfill(5)
+                )
+
+            if "INF-DEPARTEMENT" in df.columns and "INF-DEPART" not in df.columns:
+                df["INF-DEPART"] = df["INF-DEPARTEMENT"]
+            elif "INF-DEPART" in df.columns and "INF-DEPARTEMENT" not in df.columns:
+                df["INF-DEPARTEMENT"] = df["INF-DEPART"]
+
+            unite_col = next((c for c in df.columns if str(c).upper() in ("UNITE_LIBELLE", "UNITE_LIBEL", "UNITE_LIB", "UNITE")), None)
+            if unite_col and not any(str(c).lower() == "unite_libelle" for c in df.columns):
+                df["UNITE_libelle"] = df[unite_col]
+
+            if "INF-ID" in df.columns:
+                nb_dups = int(df["INF-ID"].duplicated().sum())
+                if nb_dups > 0:
+                    pct_dups = (nb_dups / max(1, len(df))) * 100
+                    logger.warning(
+                        "PVe : %d doublon(s) détecté(s) sur INF-ID (%.2f%% des lignes). Déduplication automatique sur INF-ID.",
+                        nb_dups,
+                        pct_dups,
+                    )
+                    df = df.drop_duplicates(subset=["INF-ID"], keep="first").copy()
+
+            if "INF-DATE-MIF" in df.columns:
+                df["INF-DATE-MIF"] = cd.safe_to_datetime(df["INF-DATE-MIF"])
+            if "INF-DATE-INTG" in df.columns:
+                df["INF-DATE-INTG"] = cd.safe_to_datetime(df["INF-DATE-INTG"])
+
+            try:
+                df_conc = cd.load_concordance_natinf_snc(root)
+                if not df_conc.empty:
+                    nat_col = next((c for c in df.columns if any(k in c.upper() for k in ["NATINF", "INF-NATINF", "NUMERO_NATINF", "CODE_NATINF"])), None)
+                    if nat_col:
+                        df["numero_natinf_clean"] = df[nat_col].astype(str).str.extract(r'(\d+)', expand=False).fillna("").str.lstrip("0")
+                        df = df.merge(df_conc, left_on="numero_natinf_clean", right_on="numero_natinf", how="left")
+
+                        orig_dom = df["DOMAINE"].fillna("Hors domaine") if "DOMAINE" in df.columns else "Hors domaine"
+                        orig_thm = df["THEME"].fillna(orig_dom) if "THEME" in df.columns else orig_dom
+
+                        df["DOMAINE"] = df["domaine_snc"].fillna(orig_dom).replace("", orig_dom)
+                        df["THEME"] = df["theme_snc"].fillna(orig_thm).replace("", orig_thm)
+                        df["ACTION"] = df["action_snc"].fillna("Non renseigné").replace("", "Non renseigné")
+                        df["DOMAINE_SNC"] = df["DOMAINE"]
+                        df["THEME_SNC"] = df["THEME"]
+                        df["ACTION_SNC"] = df["ACTION"]
+                        df["domaine"] = df["DOMAINE"]
+                        df["theme"] = df["THEME"]
+            except Exception as exc:
+                logger.warning("Échec de la jointure concordance NATINF / SNC sur PVe : %s", exc)
+
+            cd._save_disk_cache(root, raw_key, sig, df)
+        cd._PVE_RAW_CACHE[path] = df.copy()
+        if is_national_full:
+            cd._save_disk_cache(root, "pve_national", sig, df)
+
+    df = _filter_pve_perimetre(df, echelle, code)
+    date_col = "INF-DATE-MIF" if "INF-DATE-MIF" in df.columns else ("INF-DATE-INTG" if "INF-DATE-INTG" in df.columns else None)
+    if date_deb is not None and date_fin is not None and date_col is not None:
+        n_before_period = len(df)
+        deb_ts = pd.to_datetime(date_deb)
+        fin_ts = pd.to_datetime(date_fin)
+        df = filtre_periode(df, date_col, deb_ts, fin_ts)
+        n_after_period = len(df)
+        if n_before_period > n_after_period:
+            logger.info(
+                "PVe : %s ligne(s) retenues sur %s après filtre période %s "
+                "(%s → %s) ; %s ligne(s) hors période exclues. "
+                "(Une jointure QGIS sans filtre date sur les mêmes communes PNF peut compter plus de lignes.)",
+                n_after_period,
+                n_before_period,
+                date_col,
+                date_deb,
+                date_fin,
+                n_before_period - n_after_period,
+            )
+
+    df = cd.enrich_pve_positions_from_pnf_commune_centroids(root, df, log=logger)
+
+    if "theme" not in df.columns and "THEME" not in df.columns:
+        try:
+            df_conc = cd.load_concordance_natinf_snc(root)
+            if not df_conc.empty:
+                nat_col = next((c for c in df.columns if any(k in c.upper() for k in ["NATINF", "INF-NATINF", "NUMERO_NATINF", "CODE_NATINF"])), None)
+                if nat_col:
+                    df["numero_natinf_clean"] = df[nat_col].astype(str).str.strip().str.lstrip("0")
+                    df = df.merge(df_conc, left_on="numero_natinf_clean", right_on="numero_natinf", how="left")
+
+                    fallback_val = "Non Classé / Hors SNC"
+                    df["DOMAINE"] = df["domaine_snc"].fillna(fallback_val).replace("", fallback_val)
+                    df["THEME"] = df["theme_snc"].fillna(fallback_val).replace("", fallback_val)
+                    df["ACTION"] = df["action_snc"].fillna(fallback_val).replace("", fallback_val)
+                    df["DOMAINE_SNC"] = df["DOMAINE"]
+                    df["THEME_SNC"] = df["THEME"]
+                    df["ACTION_SNC"] = df["ACTION"]
+                    df["domaine"] = df["DOMAINE"]
+                    df["theme"] = df["THEME"]
+        except Exception as exc:
+            logger.warning("Échec de la jointure concordance NATINF / SNC sur PVe : %s", exc)
+
+    return df
+
+
+def get_points_infrac_pj_path(root: Path) -> Path:
+    """
+    Chemin du fichier des points infractions PJ (GPKG ou shapefile) le plus récent.
+    """
+    cd = _cd()
+    candidates = [
+        root / "data" / "sources" / "sig" / "point_infraction_PJ",
+        root / "data" / "sources" / "sig" / "points_infractions_pj",
+        root / "data" / "sources" / "points_infractions_pj",
+    ]
+
+    for base_dir in candidates:
+        if base_dir.exists():
+            try:
+                return cd._find_latest_dated_file(
+                    base_dir, "localisation_infrac_FAITS_", (".gpkg", ".shp")
+                )
+            except FileNotFoundError:
+                continue
+
+    return root / "data" / "sources" / "sig" / "point_infraction_PJ" / "localisation_infrac_FAITS_00000000.gpkg"
+
+
+def load_pej_non_localises(root: Path) -> pd.DataFrame:
+    """
+    Charge le CSV des infractions PEJ non localisées (géométrie vide dans OSCEAN).
+    """
+    cd = _cd()
+    candidates = [
+        root / "data" / "sources" / "sig" / "point_infraction_PJ",
+        root / "data" / "sources" / "sig" / "points_infractions_pj",
+        root / "data" / "sources" / "points_infractions_pj",
+    ]
+    for base_dir in candidates:
+        if base_dir.exists():
+            try:
+                path = cd._find_latest_dated_file(base_dir, "infrac_FAITS_non_localises_", (".csv",))
+                return pd.read_csv(path, sep=";", encoding="latin-1", on_bad_lines="skip")
+            except FileNotFoundError:
+                continue
+            except Exception as e:
+                logger.warning("Erreur lors de la lecture du CSV des PEJ non localisés : %s", e)
+                return pd.DataFrame()
+    return pd.DataFrame()
+
+
+def merge_pej_faits_locations(
+    pej: pd.DataFrame,
+    root: Path,
+    echelle: str,
+    code: str,
+    *,
+    natinf_list: Optional[list] = None,
+    log: Optional[logging.Logger] = None,
+    gdf_faits: Optional[pd.DataFrame] = None,
+    gdf_oscean: Optional[pd.DataFrame] = None,
+) -> pd.DataFrame:
+    """
+    Enrichit le tableau PEJ (ODS) avec les coordonnées WGS84 issues de la couche
+    ``localisation_infrac_FAITS_*`` (jointure ``DC_ID`` = ``dossier``).
+    """
+    cd = _cd()
+    lg = log or logger
+    if pej is None or pej.empty or "DC_ID" not in pej.columns:
+        return pej
+
+    if "x_faits" in pej.columns and "y_faits" in pej.columns and pej["x_faits"].notna().all() and pej["y_faits"].notna().all():
+        return pej.copy()
+
+    if gdf_faits is not None and not gdf_faits.empty:
+        gdf = gdf_faits.copy()
+    else:
+        path = cd.get_points_infrac_pj_path(root)
+        gdf = pd.DataFrame()
+        if path and path.exists():
+            path_str = str(path)
+            if path_str in cd._FAITS_RAW_CACHE:
+                gdf = cd._FAITS_RAW_CACHE[path_str].copy()
+            else:
+                try:
+                    gdf = cd.read_vector_attributes(path)
+                    cd._FAITS_RAW_CACHE[path_str] = gdf.copy()
+                except Exception as e:
+                    lg.warning("Lecture FAITS pour localisations PEJ impossible (%s) : %s", path, e)
+        elif path:
+            path_str = str(path)
+            if path_str in cd._FAITS_RAW_CACHE:
+                gdf = cd._FAITS_RAW_CACHE[path_str].copy()
+            else:
+                try:
+                    gdf = cd.read_vector_attributes(path)
+                    cd._FAITS_RAW_CACHE[path_str] = gdf.copy()
+                except Exception as exc:
+                    lg.debug("Lecture FAITS virtuelle ignorée : %s", exc)
+                    gdf = pd.DataFrame()
+
+    out = pej.copy()
+    if "x_faits" not in out.columns:
+        out["x_faits"] = np.nan
+    if "y_faits" not in out.columns:
+        out["y_faits"] = np.nan
+
+    def _clean_pej_id(val):
+        if pd.isna(val):
+            return ""
+        s = str(val).strip()
+        s = re.sub(r"\.0$", "", s)
+        s = re.sub(r"^OF", "", s, flags=re.IGNORECASE).strip()
+        s = re.sub(r"^SD\d+[\s_-]*", "", s, flags=re.IGNORECASE).strip()
+        return re.sub(r"[\s\-_]", "", s).upper()
+
+    if not gdf.empty:
+        ent_col = next((c for c in ("entite", "ENTITE", "Entite") if c in gdf.columns), None)
+        if ent_col is not None:
+            from core.common.utilitaires_metier import get_departements_pour_perimetre
+            dept_codes = get_departements_pour_perimetre(echelle, code)
+            if dept_codes and "FR" not in dept_codes:
+                dept_set = {str(d).strip().zfill(2) for d in dept_codes}
+                if str(echelle).strip().lower() == "bmi":
+                    from core.common.utilitaires_metier import get_bmi_filters
+                    bmi_filters = get_bmi_filters(code)
+                    dept_set.add(str(bmi_filters.get("entite_pej", code)).upper())
+
+                def _match_sd_entite(val):
+                    if pd.isna(val):
+                        return False
+                    v_str = str(val).strip().upper()
+                    for d in dept_set:
+                        if d in v_str:
+                            return True
+                        digits = re.findall(r"\d+", v_str)
+                        if any(d == dig.zfill(2) for dig in digits):
+                            return True
+                    return False
+
+                gdf = gdf[gdf[ent_col].apply(_match_sd_entite)].copy()
+
+        if not gdf.empty and natinf_list:
+            natinf_col = next((c for c in ("natinf", "NATINF") if c in gdf.columns), None)
+            if natinf_col:
+                natinf_vals = {re.sub(r"\.0$", "", str(n)).strip() for n in natinf_list}
+                gdf = gdf[gdf[natinf_col].astype(str).str.strip().str.replace(r"\.0$", "", regex=True).isin(natinf_vals)].copy()
+
+        doss_col = next((c for c in ("dossier", "DOSSIER", "code_pej", "NUMERO_PROCEDURE") if c in gdf.columns), None)
+        xcol = "x_infrac" if "x_infrac" in gdf.columns else ("x" if "x" in gdf.columns else None)
+        ycol = "y_infrac" if "y_infrac" in gdf.columns else ("y" if "y" in gdf.columns else None)
+
+        if doss_col and xcol and ycol:
+            commune_col = next(
+                (c for c in ("commune_fait", "commune_fa", "NOM_COM", "commune", "COMMUNE") if c in gdf.columns),
+                None,
+            )
+            keep_cols = [doss_col, xcol, ycol] + ([commune_col] if commune_col else [])
+            loc = gdf[keep_cols].copy()
+            loc["_doss_raw"] = loc[doss_col].astype(str).astype(object).str.strip().apply(lambda val: re.sub(r"\.0$", "", str(val)) if pd.notna(val) else "")
+            loc["_doss_clean"] = loc[doss_col].apply(_clean_pej_id)
+            rename_map = {xcol: "x_faits", ycol: "y_faits"}
+            if commune_col is not None:
+                rename_map[commune_col] = "NOM_COM_FAITS"
+            loc = loc.rename(columns=rename_map)
+
+            out["_dc_raw"] = out["DC_ID"].astype(str).astype(object).str.strip().apply(lambda val: re.sub(r"\.0$", "", str(val)) if pd.notna(val) else "")
+            loc_raw = loc.drop_duplicates(subset="_doss_raw", keep="first")
+            out = out.drop(columns=["x_faits", "y_faits"], errors="ignore").merge(
+                loc_raw[["_doss_raw", "x_faits", "y_faits"] + (["NOM_COM_FAITS"] if commune_col else [])],
+                left_on="_dc_raw",
+                right_on="_doss_raw",
+                how="left",
+            )
+            out = out.drop(columns=["_dc_raw", "_doss_raw"], errors="ignore")
+
+            still_missing = out["x_faits"].isna() | out["y_faits"].isna()
+            if still_missing.any():
+                out["_dc_clean"] = out["DC_ID"].apply(_clean_pej_id)
+                loc_clean = loc.drop_duplicates(subset="_doss_clean", keep="first")
+                merged_clean = out.loc[still_missing, ["_dc_clean"]].merge(
+                    loc_clean[["_doss_clean", "x_faits", "y_faits"] + (["NOM_COM_FAITS"] if commune_col else [])],
+                    left_on="_dc_clean",
+                    right_on="_doss_clean",
+                    how="left",
+                )
+                idx_m = out[still_missing].index
+                out.loc[idx_m, "x_faits"] = merged_clean["x_faits"].values
+                out.loc[idx_m, "y_faits"] = merged_clean["y_faits"].values
+                if commune_col and "NOM_COM_FAITS" in merged_clean.columns:
+                    if "NOM_COM_FAITS" not in out.columns:
+                        out["NOM_COM_FAITS"] = pd.NA
+                    s_m = pd.Series(merged_clean["NOM_COM_FAITS"].values, index=idx_m)
+                    out.loc[idx_m, "NOM_COM_FAITS"] = out.loc[idx_m, "NOM_COM_FAITS"].combine_first(s_m)
+                out = out.drop(columns=["_dc_clean"], errors="ignore")
+
+            still_missing = out["x_faits"].isna() | out["y_faits"].isna()
+            if still_missing.any() and "NUMERO_PROCEDURE" in out.columns:
+                out["_numproc_clean"] = out["NUMERO_PROCEDURE"].apply(_clean_pej_id)
+                loc_clean = loc.drop_duplicates(subset="_doss_clean", keep="first")
+                merged_numproc = out.loc[still_missing, ["_numproc_clean"]].merge(
+                    loc_clean[["_doss_clean", "x_faits", "y_faits"] + (["NOM_COM_FAITS"] if commune_col else [])],
+                    left_on="_numproc_clean",
+                    right_on="_doss_clean",
+                    how="left",
+                )
+                idx_m = out[still_missing].index
+                out.loc[idx_m, "x_faits"] = merged_numproc["x_faits"].values
+                out.loc[idx_m, "y_faits"] = merged_numproc["y_faits"].values
+                if commune_col and "NOM_COM_FAITS" in merged_numproc.columns:
+                    if "NOM_COM_FAITS" not in out.columns:
+                        out["NOM_COM_FAITS"] = pd.NA
+                    s_m = pd.Series(merged_numproc["NOM_COM_FAITS"].values, index=idx_m)
+                    out.loc[idx_m, "NOM_COM_FAITS"] = out.loc[idx_m, "NOM_COM_FAITS"].combine_first(s_m)
+                out = out.drop(columns=["_numproc_clean"], errors="ignore")
+
+            if "NOM_COM_FAITS" in out.columns:
+                if "NOM_COM" in out.columns:
+                    out["NOM_COM"] = out["NOM_COM"].fillna(out["NOM_COM_FAITS"])
+                    out["NOM_COM"] = out["NOM_COM"].astype(str).str.strip().replace({"": pd.NA, "nan": pd.NA, "None": pd.NA})
+                else:
+                    out["NOM_COM"] = out["NOM_COM_FAITS"].astype(str).str.strip().replace({"": pd.NA, "nan": pd.NA, "None": pd.NA})
+
+    # === FALLBACK OSCEAN & CSV NON-LOCALISÉS : Récupération du nom de commune ===
+    has_nom_com = "NOM_COM" in out.columns
+    missing = out["NOM_COM"].isna() if has_nom_com else pd.Series(True, index=out.index)
+    if missing.any():
+        try:
+            oscean_gdf = gdf_oscean if gdf_oscean is not None else cd.load_point_ctrl(root, echelle=echelle, code=code)
+            if not oscean_gdf.empty and "dc_id" in oscean_gdf.columns and "nom_commun" in oscean_gdf.columns:
+                oscean_dc = oscean_gdf[["dc_id", "nom_commun"]].dropna(subset=["nom_commun"]).copy()
+                oscean_dc["dc_id"] = oscean_dc["dc_id"].astype(str).apply(lambda val: re.sub(r"\.0$", "", str(val)) if pd.notna(val) else "")
+                oscean_dc = oscean_dc.drop_duplicates(subset=["dc_id"])
+
+                oscean_num = pd.DataFrame()
+                if "code_pej" in oscean_gdf.columns:
+                    oscean_num = oscean_gdf[["code_pej", "nom_commun"]].dropna(subset=["nom_commun"]).copy()
+                    oscean_num["code_pej"] = oscean_num["code_pej"].astype(str).apply(lambda val: re.sub(r"\.0$", "", str(val)) if pd.notna(val) else "")
+                    oscean_num = oscean_num.drop_duplicates(subset=["code_pej"])
+
+                def _recover_commune(row):
+                    if pd.notna(row.get("NOM_COM")) and str(row.get("NOM_COM")).strip() not in ("", "nan", "None", "<NA>"):
+                        return row.get("NOM_COM")
+                    dc_id = str(row.get("DC_ID", "")).replace(".0", "")
+                    num_proc = str(row.get("NUMERO_PROCEDURE", "")).replace(".0", "")
+
+                    if dc_id:
+                        match = oscean_dc[oscean_dc["dc_id"] == dc_id]
+                        if not match.empty:
+                            return match.iloc[0]["nom_commun"]
+                    if num_proc and not oscean_num.empty:
+                        match = oscean_num[oscean_num["code_pej"] == num_proc]
+                        if not match.empty:
+                            return match.iloc[0]["nom_commun"]
+                    return pd.NA
+
+                out["NOM_COM"] = out.apply(_recover_commune, axis=1)
+        except Exception as e:
+            lg.warning("Impossible de charger les points OSCEAN pour la récupération des communes PEJ manquantes : %s", e)
+
+    has_nom_com = "NOM_COM" in out.columns
+    missing = (out["NOM_COM"].isna() | out["NOM_COM"].astype(str).str.strip().isin(["", "nan", "None", "<NA>"])) if has_nom_com else pd.Series(True, index=out.index)
+    if missing.any():
+        try:
+            df_nl = cd.load_pej_non_localises(root)
+            if not df_nl.empty:
+                col_com_nl = next((c for c in ("insee_comm", "nom_com", "NOM_COM", "commune", "COMMUNE") if c in df_nl.columns), None)
+                col_dc_nl = next((c for c in ("DC_ID", "dc_id", "dossier", "DOSSIER") if c in df_nl.columns), None)
+                col_num_nl = next((c for c in ("NUMERO_PROCEDURE", "numero_procedure", "code_pej") if c in df_nl.columns), None)
+                if col_com_nl:
+                    dict_dc = {}
+                    dict_num = {}
+                    if col_dc_nl:
+                        dict_dc = df_nl.dropna(subset=[col_com_nl]).set_index(df_nl[col_dc_nl].apply(_clean_pej_id))[col_com_nl].to_dict()
+                    if col_num_nl:
+                        dict_num = df_nl.dropna(subset=[col_com_nl]).set_index(df_nl[col_num_nl].apply(_clean_pej_id))[col_num_nl].to_dict()
+
+                    if "NOM_COM" not in out.columns:
+                        out["NOM_COM"] = pd.NA
+
+                    for idx in out[missing].index:
+                        row = out.loc[idx]
+                        dc_clean = _clean_pej_id(row.get("DC_ID"))
+                        num_clean = _clean_pej_id(row.get("NUMERO_PROCEDURE"))
+                        found_com = dict_dc.get(dc_clean) or dict_num.get(num_clean)
+                        if found_com and pd.notna(found_com):
+                            out.loc[idx, "NOM_COM"] = str(found_com).strip()
+        except Exception as e:
+            lg.warning("PEJ : échec de la récupération des communes depuis le CSV des non localisées : %s", e)
+
+    if "DATE_REF" in out.columns:
+        out["DATE_REF"] = pd.to_datetime(out["DATE_REF"], errors="coerce")
+
+    if "precision_loc" not in out.columns:
+        out["precision_loc"] = pd.Series(pd.NA, index=out.index, dtype="string")
+
+    has_faits_xy = out["x_faits"].notna() & out["y_faits"].notna()
+    out.loc[has_faits_xy, "precision_loc"] = "GPS Fait (Exacte)"
+
+    missing_xy = out["x_faits"].isna() | out["y_faits"].isna()
+    if missing_xy.any():
+        try:
+            oscean_gdf = gdf_oscean if gdf_oscean is not None else cd.load_point_ctrl(root, echelle=echelle, code=code)
+            if not oscean_gdf.empty and "dc_id" in oscean_gdf.columns and "x" in oscean_gdf.columns and "y" in oscean_gdf.columns:
+                osc_valid = oscean_gdf.dropna(subset=["x", "y"]).copy()
+                osc_valid["dc_clean"] = osc_valid["dc_id"].astype(str).apply(lambda v: re.sub(r"\.0$", "", str(v)) if pd.notna(v) else "")
+                osc_valid = osc_valid.drop_duplicates(subset=["dc_clean"])
+
+                dict_osc_x = osc_valid.set_index("dc_clean")["x"].to_dict()
+                dict_osc_y = osc_valid.set_index("dc_clean")["y"].to_dict()
+
+                dc_series = out.loc[missing_xy, "DC_ID"].astype(str).apply(lambda v: re.sub(r"\.0$", "", str(v)) if pd.notna(v) else "")
+                mapped_x = dc_series.map(dict_osc_x)
+                mapped_y = dc_series.map(dict_osc_y)
+
+                found_osc = mapped_x.notna() & mapped_y.notna()
+                if found_osc.any():
+                    idx_found = dc_series[found_osc].index
+                    out.loc[idx_found, "x_faits"] = mapped_x[found_osc]
+                    out.loc[idx_found, "y_faits"] = mapped_y[found_osc]
+                    out.loc[idx_found, "precision_loc"] = "Point de contrôle rattaché"
+        except Exception as e:
+            lg.warning("PEJ : échec du fallback contrôle d'origine : %s", e)
+
+        missing_xy = out["x_faits"].isna() | out["y_faits"].isna()
+        if missing_xy.any():
+            try:
+                cen_com = cd.load_communes_centroides(root)
+                if not cen_com.empty:
+                    com_names = cd.load_communes_noms(root)
+                    inv_com_names = {str(v).lower().strip(): str(k).zfill(5) for k, v in com_names.items() if v}
+
+                    dict_lat = pd.to_numeric(cen_com.set_index("code_insee")["lat"], errors="coerce").to_dict()
+                    dict_lon = pd.to_numeric(cen_com.set_index("code_insee")["lon"], errors="coerce").to_dict()
+
+                    insee_cols = ("INSEE_COMM", "INSEE_COMMUNE", "CODE_INSEE", "INSEE_COM", "INSEE", "INF-INSEE", "insee_comm", "code_insee", "insee_com", "insee")
+                    nom_cols = ("NOM_COM", "NOM_COMMUNE", "COMMUNE", "COMMUNE_FAIT", "COMMUNE_FAITS", "NOM_COM_FAITS", "nom_com", "nom_commune", "commune")
+
+                    for idx in out[missing_xy].index:
+                        row = out.loc[idx]
+                        insee_val = None
+                        for c in insee_cols:
+                            if c in row and pd.notna(row[c]):
+                                candidate = str(row[c]).strip().zfill(5)
+                                if len(candidate) == 5 and candidate != "00000":
+                                    insee_val = candidate
+                                    break
+
+                        if not insee_val:
+                            for c in nom_cols:
+                                if c in row and pd.notna(row[c]):
+                                    nom_clean = str(row[c]).lower().strip()
+                                    if nom_clean in inv_com_names:
+                                        insee_val = inv_com_names[nom_clean]
+                                        break
+
+                        if insee_val and insee_val in dict_lat and insee_val in dict_lon:
+                            out.loc[idx, "x_faits"] = dict_lon[insee_val]
+                            out.loc[idx, "y_faits"] = dict_lat[insee_val]
+                            out.loc[idx, "precision_loc"] = "Centroïde communal (Approximatif)"
+            except Exception as e:
+                lg.warning("PEJ : échec du fallback centroïde communal : %s", e)
+
+    n = int(out["x_faits"].notna().sum())
+    if n:
+        lg.info("PEJ : %s / %s ligne(s) géolocalisée(s) après cascade (exactes + fallbacks).", n, len(out))
+    return out
+
+
+def _propagate_nom_commune_to_nom_com(df: pd.DataFrame) -> pd.DataFrame:
+    """Recopie ``nom_commune`` vers ``NOM_COM`` lorsque ce dernier est vide."""
+    if df is None or df.empty or "nom_commune" not in df.columns:
+        return df
+    out = df.copy()
+    nc = (
+        out["nom_commune"]
+        .astype(str)
+        .str.strip()
+        .replace({"": pd.NA, "nan": pd.NA, "None": pd.NA, "<NA>": pd.NA})
+    )
+    if "NOM_COM" in out.columns:
+        nom_com = (
+            out["NOM_COM"]
+            .astype(str)
+            .str.strip()
+            .replace({"": pd.NA, "nan": pd.NA, "None": pd.NA, "<NA>": pd.NA})
+        )
+        out["NOM_COM"] = nom_com.fillna(nc)
+    else:
+        out["NOM_COM"] = nc
+    return out
+
+
+def enrich_pej_commune_from_faits_coordinates(
+    pej: pd.DataFrame,
+    root: Path,
+    *,
+    log: Optional[logging.Logger] = None,
+) -> pd.DataFrame:
+    """
+    Complète ``insee_comm`` et ``NOM_COM`` pour les PEJ disposant de coordonnées FAITS
+    (``x_faits``, ``y_faits``) via ``communes.shp``.
+    """
+    if pej is None or pej.empty:
+        return pej
+    if "x_faits" not in pej.columns or "y_faits" not in pej.columns:
+        return pej.copy()
+    xy_ok = pej["x_faits"].notna() & pej["y_faits"].notna()
+    if not bool(xy_ok.any()):
+        return pej.copy()
+
+    out = _cd().ensure_insee_from_communes_shp(
+        pej, root, context="PEJ (coordonnées FAITS)", log=log
+    )
+    return _propagate_nom_commune_to_nom_com(out)
+
+
+def load_points_infrac_pj(
+    root: Path, natinf_list: List[str], echelle: str, code: str
+):
+    """Charge le shapefile/gpkg des points d'infractions PJ, filtre SD + NATINF."""
+    cd = _cd()
+    gpd_mod = cd.gpd
+    if gpd_mod is None:
+        import geopandas as gpd_mod
+    path = cd.get_points_infrac_pj_path(root)
+    if not path.exists():
+        raise FileNotFoundError(path)
+    natinf_vals = [int(n) for n in natinf_list]
+    target_depts: list[str] = []
+    try:
+        from core.common.utilitaires_metier import get_departements_pour_perimetre
+        target_depts = get_departements_pour_perimetre(echelle, code)
+        if target_depts and "FR" not in target_depts:
+            entite_list = [f"SD{d}" for d in target_depts]
+            if str(echelle).strip().lower() == "bmi":
+                from core.common.utilitaires_metier import get_bmi_filters
+                bmi_filters = get_bmi_filters(code)
+                entite_list.append(str(bmi_filters.get("entite_pej", code)).upper())
+            entite_clause = "entite IN ('" + "', '".join(entite_list) + "')"
+        else:
+            entite_clause = "1=1"
+        where_clause = f"{entite_clause} AND natinf IN ({','.join(map(str, natinf_vals))})"
+        gdf = gpd_mod.read_file(path, engine="pyogrio", where=where_clause)
+    except Exception:
+        gdf = gpd_mod.read_file(path)
+        gdf["natinf"] = pd.to_numeric(gdf["natinf"], errors="coerce")
+        if target_depts and "FR" not in target_depts:
+            entite_list = [f"SD{d}" for d in target_depts]
+            if str(echelle).strip().lower() == "bmi":
+                from core.common.utilitaires_metier import get_bmi_filters
+                bmi_filters = get_bmi_filters(code)
+                entite_list.append(str(bmi_filters.get("entite_pej", code)).upper())
+            mask = (gdf["entite"].isin(entite_list)) & (gdf["natinf"].isin(natinf_vals))
+        else:
+            mask = gdf["natinf"].isin(natinf_vals)
+        gdf = gdf.loc[mask].copy()
+
+    if gdf.crs is None:
+        gdf = gdf.set_crs(epsg=4326)
+
+    if "natinf" in gdf.columns and gdf["natinf"].dtype == object:
+        gdf["natinf"] = pd.to_numeric(gdf["natinf"], errors="coerce")
+
+    commune_col = None
+    if "commune_fait" in gdf.columns:
+        commune_col = "commune_fait"
+    elif "commune_fa" in gdf.columns:
+        commune_col = "commune_fa"
+
+    cols = ["dossier", "natinf", "entite", "x_infrac", "y_infrac", "geometry"]
+    if commune_col is not None:
+        cols.insert(2, commune_col)
+    cols = [c for c in cols if c in gdf.columns]
+    return gdf[cols].copy()
+
+
+def load_pj_with_geometry(
+    root: Path,
+    natinf_list: List[str],
+    echelle: str,
+    code: str,
+    date_deb: Optional[Union[str, pd.Timestamp]] = None,
+    date_fin: Optional[Union[str, pd.Timestamp]] = None,
+    pej_df: Optional[pd.DataFrame] = None,
+):
+    """
+    Charge les procédures judiciaires (ODS) et les associe à la géométrie des faits
+    (GPKG points PJ). Ne conserve que les dossiers présents dans le GPKG (SD + NATINF).
+    """
+    cd = _cd()
+    pej = pej_df if pej_df is not None else cd.load_pej(root, date_deb=date_deb, date_fin=date_fin)
+    pts_pj = cd.load_points_infrac_pj(root, natinf_list, echelle, code)
+    dossiers_geom = set(pts_pj["dossier"].unique())
+    pej_with_geom = pej[pej["DC_ID"].isin(dossiers_geom)].copy()
+    if pej_with_geom.empty:
+        return cd.gpd.GeoDataFrame(columns=list(pej.columns) + ["geometry"], crs=pts_pj.crs)
+
+    pts_dedup = pts_pj.drop_duplicates(subset="dossier", keep="first")
+    merge_cols = [c for c in ["dossier", "entite", "geometry"] if c in pts_dedup.columns]
+    merged = pej_with_geom.merge(
+        pts_dedup[merge_cols],
+        left_on="DC_ID",
+        right_on="dossier",
+        how="left",
+    )
+    if "dossier" in merged.columns:
+        merged = merged.drop(columns=["dossier"])
+    return cd.gpd.GeoDataFrame(merged, geometry="geometry", crs=pts_pj.crs)
+
+
+def prepare_pve_communes_gpkg(root: Path) -> Path:
+    """Prépare la couche géospatiale des PVe par commune et l'exporte en GPKG."""
+    cd = _cd()
+    sources = root / "data" / "sources"
+    candidates = list(sources.glob("Stats_PVe_OFB au *.xlsx"))
+    if not candidates:
+        raise FileNotFoundError("Aucun fichier Stats_PVe_OFB au *.xlsx trouvé dans data/sources")
+    pve_path = sorted(candidates)[-1]
+
+    df_pve = pd.read_excel(pve_path, dtype=str)
+    insee_col = next((c for c in df_pve.columns if "insee" in str(c).lower()), None)
+    if not insee_col:
+        insee_col = next((c for c in df_pve.columns if "code" in str(c).lower()), df_pve.columns[0])
+
+    df_pve["insee_clean"] = df_pve[insee_col].astype(str).str.zfill(5)
+    counts = df_pve.groupby("insee_clean").size().reset_index(name="nb_pve")
+
+    communes_shp = ref_programme(root) / "sig" / "communes_21" / "communes.shp"
+    gdf_com = cd.gpd.read_file(communes_shp)
+    gdf_com["geometry"] = gdf_com.geometry.centroid
+
+    com_insee_col = next((c for c in gdf_com.columns if "insee" in str(c).lower()), "INSEE_COM")
+
+    gdf_pve = gdf_com.merge(counts, left_on=com_insee_col, right_on="insee_clean", how="inner")
+
+    out_dir = root / "data" / "out" / "couches_sig"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / "pve_communes.gpkg"
+
+    if out_path.exists():
+        out_path.unlink()
+
+    gdf_pve.to_file(out_path, driver="GPKG", layer="pve_communes")
+    return out_path

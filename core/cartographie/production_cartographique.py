@@ -136,280 +136,7 @@ def _check_qgis() -> None:
         sys.exit(1)
 
 
-def _load_profiles_from_param() -> Optional[tuple[Dict[str, "ProfileConfig"], str]]:
-    """
-    Charge les profils depuis param/profils_cartes.yaml (et param/symbologies.yaml si présent).
-    Retourne (dict id_profil -> ProfileConfig, symbology_source_global) ou None.
-    """
-    try:
-        import yaml
-    except ImportError:
-        logger.warning("PyYAML non installé : profils_cartes.yaml ignoré, utilisation de config_cartes.py.")
-        return None
-
-    # Chargement du socle commun par défaut (contient le bloc default)
-    data_defaults = {}
-    if PROFILS_CARTES_YAML.exists():
-        try:
-            with open(PROFILS_CARTES_YAML, "r", encoding="utf-8") as f:
-                data_defaults = yaml.safe_load(f) or {}
-        except Exception as e:
-            logger.warning("Erreur lecture param/profils_cartes.yaml : %s", e)
-
-    # Chargement de la configuration utilisateur facultative (config/profils_cartes.yaml)
-    user_yaml = PROJECT_ROOT / "config" / "profils_cartes.yaml"
-    data_user = {}
-    if user_yaml.exists():
-        try:
-            with open(user_yaml, "r", encoding="utf-8") as f:
-                data_user = yaml.safe_load(f) or {}
-        except Exception as e:
-            logger.warning("Erreur lecture config/profils_cartes.yaml : %s", e)
-
-    if not data_defaults and not data_user:
-        return None
-
-    # Fusion des dictionnaires
-    data = {**data_defaults, **data_user}
-
-    symbologies: Dict[str, Dict[str, Any]] = {}
-    if SYMBOLOGIES_YAML.exists():
-        try:
-            with open(SYMBOLOGIES_YAML, "r", encoding="utf-8") as f:
-                symbologies = yaml.safe_load(f) or {}
-        except Exception as e:
-            logger.warning("Erreur lecture param/symbologies.yaml : %s", e)
-
-    default_data = data.get("default") if isinstance(data, dict) else None
-    if not default_data:
-        logger.warning("Bloc 'default' introuvable dans profils_cartes.yaml")
-        return None
-
-    from config_cartes_model import (
-        ProfileConfig,
-        LayerSymbologyConfig,
-        MapDefinition,
-    )
-    from typing import get_args
-    from config_cartes_model import FilterType
-
-    valid_filter_types = set(get_args(FilterType))
-
-    def _layer_config_from_dict(
-        layer_name: str, d: Dict[str, Any], symbologies_map: Dict[str, Dict[str, Any]]
-    ) -> LayerSymbologyConfig:
-        base: Dict[str, Any] = {}
-        ref = d.get("symbology_ref")
-        if ref and ref in symbologies_map:
-            base = dict(symbologies_map[ref])
-        for k, v in d.items():
-            if k != "symbology_ref" and v is not None:
-                base[k] = v
-        base["layer_name"] = d.get("layer_name", layer_name)
-        legend = base.get("legend_label", layer_name)
-        filter_type = base.get("filter_type", "")
-        if filter_type not in valid_filter_types:
-            filter_type = ""
-        sym_src = str(base.get("symbology_source", "")).strip().lower()
-        symbology_source: Optional[str] = sym_src if sym_src in ("qgis", "yaml") else None
-        raw_categories = base.get("categories")
-        categories_dict: Optional[Dict[str, str]] = None
-        if isinstance(raw_categories, dict):
-            categories_dict = {str(k): str(v) for k, v in raw_categories.items()}
-        return LayerSymbologyConfig(
-            layer_name=base["layer_name"],
-            layer_role=base.get("layer_role") or None,
-            symbology_source=symbology_source,
-            legend_label=str(legend),
-            filter_type=filter_type,
-            geometry_mode=base.get("geometry_mode", "polygon_fill"),
-            renderer_type=base.get("renderer_type", "graduated"),
-            field=base.get("field", ""),
-            classification_mode=base.get("classification_mode", "quantile"),
-            num_classes=int(base.get("num_classes", 5)),
-            manual_breaks=base.get("manual_breaks"),
-            palette=str(base.get("palette", "Blues")),
-            color_rgb=tuple(base["color_rgb"]) if isinstance(base.get("color_rgb"), (list, tuple)) else None,
-            symbol_size_mm=float(base.get("symbol_size_mm", 4.0)),
-            symbol_shape=str(base.get("symbol_shape", "circle")),
-            categories=categories_dict,
-            visible=bool(base.get("visible", True)),
-        )
-
-    result: Dict[str, ProfileConfig] = {}
-    global_symbology_source = "qgis"
-    global_layers_from_layout = False
-    global_extra_texts = {}
-    if isinstance(data, dict):
-        raw_default = str(data.get("symbology_source", "qgis")).strip().lower()
-        if raw_default in ("qgis", "yaml"):
-            global_symbology_source = raw_default
-        if "layers_from_layout" in data:
-            global_layers_from_layout = bool(data.get("layers_from_layout"))
-        if "extra_texts" in data:
-            global_extra_texts = dict(data.get("extra_texts", {}))
-
-    # Parsing du bloc default pour la refonte (Lot 2)
-    default_cartes_actives = default_data.get("cartes_actives", [])
-    default_pochoir = default_data.get("pochoir", "departement")
-    default_couches_vecteurs = default_data.get("couches_vecteurs_extra", [])
-    
-    cartes_definitions: Dict[str, MapDefinition] = {}
-    defs_raw = default_data.get("cartes_definitions", {})
-    for def_id, def_data in defs_raw.items():
-        layers: Dict[str, LayerSymbologyConfig] = {}
-        layers_raw = def_data.get("layers", {})
-        for lname, lval in layers_raw.items():
-            if isinstance(lval, dict):
-                layers[lname] = _layer_config_from_dict(lname, lval, symbologies)
-            else:
-                layers[lname] = LayerSymbologyConfig(layer_name=lname, legend_label=lname)
-        cartes_definitions[def_id] = MapDefinition(
-            suffixe_nom=def_data.get("suffixe_nom", f"_{def_id}"),
-            title_main=def_data.get("title_main", ""),
-            layers=layers,
-        )
-
-    # Chargement dynamique des profils bilan pour créer les ProfileConfig fusionnés
-    from core.engine.catalogue_profils import list_profiles
-    from core.engine.orchestrateur_profils import load_profile_config
-    
-    bilan_profiles = {}
-    for pid in list_profiles():
-        try:
-            bilan_profiles[pid] = load_profile_config(PROJECT_ROOT, pid)
-        except Exception:
-            pass
-
-    for pid, pdata in bilan_profiles.items():
-        if not isinstance(pdata, dict):
-            continue
-            
-        carto_cfg = pdata.get("cartographie", {})
-        
-        # Sur-charges spécifiques au profil
-        cartes_actives = carto_cfg.get("cartes_actives", default_cartes_actives)
-        pochoir = carto_cfg.get("pochoir", default_pochoir)
-        emprise = carto_cfg.get("emprise", pochoir)
-        couches_extra = carto_cfg.get("couches_vecteurs_extra", default_couches_vecteurs)
-        
-        prof_sym_src = str(carto_cfg.get("symbology_source", global_symbology_source)).strip().lower()
-        if prof_sym_src not in ("qgis", "yaml"):
-            prof_sym_src = global_symbology_source
-            
-        prof_extra_texts = {**global_extra_texts}
-        if "extra_texts" in carto_cfg and isinstance(carto_cfg["extra_texts"], dict):
-            prof_extra_texts.update(carto_cfg["extra_texts"])
-            
-        titre_bilan = str(pdata.get("titre_bilan", pid))
-        layout_name = str(carto_cfg.get("layout_name", titre_bilan))
-
-        # Convert values to list of ints
-        def _to_int_list(val) -> Optional[List[int]]:
-            if val is None:
-                return None
-            if isinstance(val, (list, tuple)):
-                out = []
-                for x in val:
-                    try:
-                        out.append(int(x))
-                    except (ValueError, TypeError):
-                        pass
-                return out
-            if isinstance(val, (int, float)):
-                return [int(val)]
-            if isinstance(val, str):
-                out = []
-                for x in val.split(","):
-                    try:
-                        out.append(int(x.strip()))
-                    except (ValueError, TypeError):
-                        pass
-                return out
-            return None
-
-        n_pve = _to_int_list(pdata.get("natinf_pve"))
-        n_pj = _to_int_list(pdata.get("natinf_pj") or pdata.get("natinf_pej"))
-
-        result[pid] = ProfileConfig(
-            id=pid,
-            title=titre_bilan,
-            layout_name=layout_name,
-            output_filename=f"carte_{pid}.png", # Será surchargé par boucle
-            date_deb="2025-01-01",
-            date_fin="2026-02-05",
-            layers={}, # Déplacé dans cartes_definitions
-            title_main="", # Déplacé dans cartes_definitions
-            subtitle="",
-            layout_title_item_id=str(carto_cfg.get("layout_title_item_id", "titre_principal")),
-            layout_subtitle_item_id=str(carto_cfg.get("layout_subtitle_item_id", "sous_titre")),
-            theme_id=pdata.get("filter", {}).get("theme_id", pid) if isinstance(pdata.get("filter"), dict) else pid,
-            symbology_source=prof_sym_src,
-            layers_from_layout=bool(carto_cfg.get("layers_from_layout", global_layers_from_layout)),
-            layout_layer_group=carto_cfg.get("layout_layer_group") or None,
-            layout_defaults_ref=carto_cfg.get("layout_defaults_ref") or None,
-            extra_texts=prof_extra_texts,
-            cartes_actives=cartes_actives,
-            cartes_definitions=cartes_definitions,
-            pochoir=pochoir,
-            emprise=emprise,
-            couches_vecteurs_extra=couches_extra,
-            sources=pdata.get("sources", {}),
-            natinf_pve=n_pve,
-            natinf_pj=n_pj,
-            items_masques=carto_cfg.get("items_masques", pdata.get("items_masques", [])),
-        )
-
-
-
-    # Chargement des profils définis explicitement dans les YAML (config/profils_cartes.yaml)
-    _RESERVED_KEYS = {"symbology_source", "layers_from_layout", "extra_texts", "default"}
-    for yaml_pid, yaml_pdata in data.items():
-        if yaml_pid in _RESERVED_KEYS or not isinstance(yaml_pdata, dict) or "layers" not in yaml_pdata:
-            continue
-        existing_prof = result.get(yaml_pid)
-
-        yaml_layers: Dict[str, LayerSymbologyConfig] = {}
-        for lname, lval in yaml_pdata.get("layers", {}).items():
-            if isinstance(lval, dict):
-                yaml_layers[lname] = _layer_config_from_dict(lname, lval, symbologies)
-            else:
-                yaml_layers[lname] = LayerSymbologyConfig(layer_name=lname, legend_label=lname)
-
-        yaml_sym_src = str(yaml_pdata.get("symbology_source", global_symbology_source)).strip().lower()
-        if yaml_sym_src not in ("qgis", "yaml"):
-            yaml_sym_src = global_symbology_source
-
-        n_pve = _to_int_list(yaml_pdata.get("natinf_pve")) or (existing_prof.natinf_pve if existing_prof else None)
-        n_pj = _to_int_list(yaml_pdata.get("natinf_pj") or yaml_pdata.get("natinf_pej")) or (existing_prof.natinf_pj if existing_prof else None)
-        sources = yaml_pdata.get("sources") or (existing_prof.sources if existing_prof else {})
-        theme_id = getattr(existing_prof, "theme_id", yaml_pid) if existing_prof else yaml_pid
-
-        result[yaml_pid] = ProfileConfig(
-            id=yaml_pid,
-            title=str(yaml_pdata.get("title", yaml_pid)),
-            layout_name=str(yaml_pdata.get("layout_name", "")),
-            output_filename=str(yaml_pdata.get("output_filename", f"carte_{yaml_pid}.png")),
-            date_deb=str(yaml_pdata.get("date_deb", "2025-01-01")),
-            date_fin=str(yaml_pdata.get("date_fin", "2026-02-05")),
-            layers=yaml_layers,
-            title_main=str(yaml_pdata.get("title_main", "")),
-            subtitle=str(yaml_pdata.get("subtitle", "")),
-            layout_title_item_id=str(yaml_pdata.get("layout_title_item_id", "titre_principal")),
-            layout_subtitle_item_id=str(yaml_pdata.get("layout_subtitle_item_id", "sous_titre")),
-            theme_id=theme_id,
-            pochoir=str(yaml_pdata.get("pochoir", "departement")),
-            emprise=str(yaml_pdata.get("emprise", yaml_pdata.get("pochoir", "departement"))),
-            couches_vecteurs_extra=yaml_pdata.get("couches_vecteurs_extra", []),
-            symbology_source=yaml_sym_src,
-            sources=sources,
-            natinf_pve=n_pve,
-            natinf_pj=n_pj,
-            items_masques=yaml_pdata.get("items_masques", []),
-        )
-
-    logger.info("Profils cartographiques fusionnés : %s", list(result.keys()))
-    return result, global_symbology_source
+from core.cartographie._profile_yaml_loader import _load_profiles_from_param
 
 
 def _resolve_departement_code(config) -> str:
@@ -575,14 +302,20 @@ def resolve_layers_for_config(
             role = layer_role or infer_layer_role(layer_key, layer.name())
             
             gpkg_path = None
+            prefixes_candidats = [profil_prefix]
+            parts = profil_prefix.split("_") if profil_prefix else []
+            if dept_code and parts:
+                cand_root_dept = f"{parts[0]}_{dept_code}"
+                if cand_root_dept not in prefixes_candidats:
+                    prefixes_candidats.append(cand_root_dept)
+            if len(parts) >= 3:
+                cand_ends = f"{parts[0]}_{parts[-1]}"
+                if cand_ends not in prefixes_candidats:
+                    prefixes_candidats.append(cand_ends)
+            if len(parts) >= 2 and parts[0] not in prefixes_candidats:
+                prefixes_candidats.append(parts[0])
+
             if role == "pej":
-                prefixes_candidats = [profil_prefix]
-                parts = profil_prefix.split('_') if profil_prefix else []
-                if len(parts) >= 3:
-                    prefixes_candidats.append(f"{parts[0]}_{parts[-1]}")
-                if len(parts) >= 2:
-                    prefixes_candidats.append(parts[0])
-                
                 for d in carto_dirs:
                     for pref in prefixes_candidats:
                         path_cand = d / f"pej_{pref}_export_automatique.gpkg"
@@ -595,19 +328,14 @@ def resolve_layers_for_config(
                     from core.common.chargeurs_donnees import get_points_infrac_pj_path
                     gpkg_path = get_points_infrac_pj_path(PROJECT_ROOT)
             else:
-                is_pve = "pve" in layer_key.lower() or (role and "pve" in role.lower())
-                is_ctrl = "controle" in layer_key.lower() or "ctrl" in layer_key.lower() or "donnees" in layer_key.lower() or (role and "controle" in role.lower())
-                
-                if is_pve or is_ctrl:
-                    prefix_type = "pve" if is_pve else "controles"
-                    # Essayer plusieurs niveaux de préfixes (spécifique -> intermédiaire -> racine)
-                    prefixes_candidats = [profil_prefix]
-                    parts = profil_prefix.split('_') if profil_prefix else []
-                    if len(parts) >= 3:
-                        prefixes_candidats.append(f"{parts[0]}_{parts[-1]}")
-                    if len(parts) >= 2:
-                        prefixes_candidats.append(parts[0])
-                    
+                lk = layer_key.lower()
+                ft = str(getattr(lcfg, "filter_type", "") or "").lower()
+                is_pve = "pve" in lk or (role and "pve" in role.lower())
+                is_pa = lk == "pa" or lk.startswith("pa_") or ft in ("pa", "point_ctrl_pa") or (role and role.lower() == "pa")
+                is_ctrl = "controle" in lk or "ctrl" in lk or "donnees" in lk or (role and "controle" in role.lower())
+
+                if is_pve or is_pa or is_ctrl:
+                    prefix_type = "pve" if is_pve else ("pa" if is_pa else "controles")
                     for d in carto_dirs:
                         for pref in prefixes_candidats:
                             path_cand = d / f"{prefix_type}_{pref}_export_automatique.gpkg"
@@ -1251,9 +979,11 @@ def _depart_attr_condition(field_name: str, depart: str) -> str:
         deps = get_departements_pour_perimetre("bmi", depart)
     else:
         deps = get_departements_pour_perimetre("departement", depart)
-        if not deps:
-            deps = [depart]
-        
+    if not deps and ("_" in depart or "," in depart):
+        deps = [c.strip() for c in depart.replace(",", " ").replace("_", " ").split() if c.strip()]
+    if not deps:
+        deps = [depart]
+
     if len(deps) > 1 or (deps and (depart.upper().startswith("R") or depart.upper().startswith("BMI-") or "_" in depart or "," in depart)):
         in_values = []
         for p in deps:
@@ -1267,8 +997,10 @@ def _depart_attr_condition(field_name: str, depart: str) -> str:
         return f'"{field_name}" IN ({", ".join(in_values)})'
         
     try:
-        depart_int = int(depart)
-        return f'"{field_name}" IN ({depart!r}, {depart!r} || \'.0\', {depart_int})'
+        depart_int = int(depart) if "_" not in depart else None
+        if depart_int is not None:
+            return f'"{field_name}" IN ({depart!r}, {depart!r} || \'.0\', {depart_int})'
+        return f'"{field_name}" IN ({depart!r}, {depart!r} || \'.0\')'
     except ValueError:
         return f'"{field_name}" IN ({depart!r}, {depart!r} || \'.0\')'
 
@@ -1321,8 +1053,10 @@ def _build_pve_expression(fields, date_deb: str, date_fin: str, config, profile=
         deps = get_departements_pour_perimetre("bmi", depart)
     else:
         deps = get_departements_pour_perimetre("departement", depart)
-        if not deps:
-            deps = [depart]
+    if not deps and ("_" in depart or "," in depart):
+        deps = [c.strip() for c in depart.replace(",", " ").replace("_", " ").split() if c.strip()]
+    if not deps:
+        deps = [depart]
 
     if len(deps) > 1 or (deps and (depart.upper().startswith("R") or depart.upper().startswith("BMI-") or "_" in depart or "," in depart)):
         in_values = []
@@ -1385,6 +1119,8 @@ def _build_pj_expression(fields, date_deb: str, date_fin: str, config, profile=N
     from core.common.utilitaires_metier import get_departements_pour_perimetre
     if depart.upper().startswith("R") or echelle == "region":
         dept_codes = get_departements_pour_perimetre("region", depart.lower())
+        if not dept_codes and ("_" in depart or "," in depart):
+            dept_codes = [c.strip() for c in depart.replace(",", " ").replace("_", " ").split() if c.strip()]
         entite_list = [f"sd{d.lower()}" for d in dept_codes]
     elif depart.upper().startswith("BMI-") or echelle == "bmi":
         from core.common.utilitaires_metier import get_bmi_filters
@@ -1633,7 +1369,16 @@ def apply_date_filter(
     use_config = config if config is not None else CONFIG
     filter_type = getattr(lcfg, "filter_type", "") or ""
     fields = [f.name() for f in layer.fields()]
-    
+    is_auto_export = "export_automatique" in str(getattr(layer, "source", lambda: "")() or "")
+
+    if is_auto_export and filter_type in ("pve", "pj", "pa", "point_ctrl_pa", "point_ctrl_manquement"):
+        logger.info(
+            "Filtre '%s' ignoré sur '%s' (couche auto-exportée déjà filtrée par le bilan).",
+            filter_type,
+            layer.name(),
+        )
+        return
+
     expr: Optional[str] = None
 
     if filter_type == "pve":
@@ -1647,11 +1392,21 @@ def apply_date_filter(
     elif filter_type == "point_ctrl_piegeage":
         expr = _build_point_ctrl_piegeage_expression(layer.fields(), date_deb, date_fin, use_config)
     elif filter_type == "point_ctrl_global":
-        expr = _build_point_ctrl_global_expression(layer.fields(), date_deb, date_fin, use_config)
+        if is_auto_export:
+            res_col = next((c for c in ("resultat", "Resultat", "resultat_controle") if c in fields), None)
+            if res_col:
+                expr = (
+                    f"lower(coalesce(\"{res_col}\", '')) != 'en attente' "
+                    f"AND lower(coalesce(\"{res_col}\", '')) IN ('conforme', 'manquement', 'infraction', 'manquement et infraction')"
+                )
+        else:
+            expr = _build_point_ctrl_global_expression(layer.fields(), date_deb, date_fin, use_config)
     elif filter_type == "point_ctrl_manquement":
         expr = _build_point_ctrl_manquement_expression(layer.fields(), date_deb, date_fin, use_config)
-    elif filter_type == "point_ctrl_pa":
+    elif filter_type in ("pa", "point_ctrl_pa"):
         expr = _build_point_ctrl_pa_expression(layer.fields(), date_deb, date_fin, use_config)
+        if not expr:
+            expr = _build_point_ctrl_manquement_expression(layer.fields(), date_deb, date_fin, use_config)
     elif filter_type == "point_ctrl_theme" and profile and getattr(profile, "theme_id", None):
         try:
             themes = _load_ref_themes_ctrl_safe(PROJECT_ROOT)
@@ -1953,8 +1708,8 @@ def export_layout(
                         item.setFont(font)
                     if hasattr(item, "setFontColor"):
                         item.setFontColor(QColor("#FFFFFF"))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Repli sur exception (%s:%d) : %s", __name__, 1956, exc)
                 
             elif item_id and hasattr(prof, "extra_texts") and item_id in prof.extra_texts:
                 template_str = prof.extra_texts[item_id]
@@ -2004,10 +1759,10 @@ def export_layout(
         srcs = getattr(prof, "sources", {})
         noms_sources = []
         if srcs.get("point_ctrl") or srcs.get("pa") or srcs.get("pej"):
-            noms_sources.append(r"OFB \ Oscean")
+            noms_sources.append("OFB / Oscean")
         if srcs.get("pve"):
-            noms_sources.append(r"MININT \ PVe")
-        noms_sources.append(r"IGN \ BD TOPO — IGN \ Scan25")
+            noms_sources.append("MININT / PVe")
+        noms_sources.append("IGN / BD TOPO — IGN / Scan25")
         
         # Paramètres de style par défaut
         style_cfg = {}
@@ -2076,8 +1831,8 @@ def export_layout(
             
         try:
             sources_item.update()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Repli sur exception (%s:%d) : %s", __name__, 2079, exc)
     else:
         logger.warning("==> ITEM SOURCES INTROUVABLE DANS LE LAYOUT !")
 
@@ -2100,16 +1855,16 @@ def export_layout(
             page = layout.pageCollection().page(0)
             if page:
                 page.setPageSize(QgsLayoutSize(BROCHURE_MAP_WIDTH_MM, BROCHURE_MAP_HEIGHT_MM))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Repli sur exception (%s:%d) : %s", __name__, 2103, exc)
         for item in layout.items():
             if isinstance(item, QgsLayoutItemMap):
                 try:
                     from qgis.core import QgsLayoutPoint, QgsLayoutSize
                     item.attemptMove(QgsLayoutPoint(0, 0))
                     item.attemptResize(QgsLayoutSize(BROCHURE_MAP_WIDTH_MM, BROCHURE_MAP_HEIGHT_MM))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Repli sur exception (%s:%d) : %s", __name__, 2111, exc)
             elif isinstance(item, QgsLayoutItemScaleBar):
                 try:
                     from qgis.core import QgsLayoutPoint, QgsScaleBarSettings
@@ -2124,8 +1879,8 @@ def export_layout(
                     item.setHeight(3.0)
                     item.setBoxSpace(1.0)
                     item.setLabelBarSpace(1.0)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Repli sur exception (%s:%d) : %s", __name__, 2127, exc)
             elif isinstance(item, QgsLayoutItemLegend):
                 try:
                     from qgis.core import QgsLayoutPoint, QgsLegendStyle
@@ -2135,8 +1890,8 @@ def export_layout(
                     item.setBackgroundColor(QColor(255, 255, 255, 220))
                     try:
                         item.setTitle("")
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 2138, exc)
                     
                     # Détection du nombre d'éléments pour passage automatique en 2 colonnes
                     num_nodes = 0
@@ -2144,15 +1899,15 @@ def export_layout(
                         model = item.model()
                         if model:
                             num_nodes = model.rowCount()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 2147, exc)
 
                     if num_nodes > 6 or len(layers_to_render or []) > 5:
                         try:
                             item.setColumnCount(2)
                             item.setSplitLayer(True)
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.debug("Repli sur exception (%s:%d) : %s", __name__, 2154, exc)
                         font_size = 4.5
                     else:
                         font_size = 5.5
@@ -2169,8 +1924,8 @@ def export_layout(
                                 f.setPointSizeF(font_size)
                                 st.setFont(f)
                                 item.setStyle(s_type, st)
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                logger.debug("Repli sur exception (%s:%d) : %s", __name__, 2172, exc)
 
                     item.setSymbolWidth(3.0 if font_size == 4.5 else 3.5)
                     item.setSymbolHeight(2.0 if font_size == 4.5 else 2.5)
@@ -2179,8 +1934,8 @@ def export_layout(
                     item.setSymbolSpace(0.8)
                     try:
                         item.updateLegend()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 2182, exc)
                     item.refreshComponentSize()
                     leg_w = item.sizeWithUnits().width()
                     item.attemptMove(QgsLayoutPoint(BROCHURE_MAP_WIDTH_MM - leg_w - 3, 3))
@@ -2195,8 +1950,8 @@ def export_layout(
                         item.setVisibility(True)
                         item.attemptMove(QgsLayoutPoint(6, BROCHURE_MAP_HEIGHT_MM - 24))
                         item.attemptResize(QgsLayoutSize(10, 10))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Repli sur exception (%s:%d) : %s", __name__, 2198, exc)
 
     if dept_code:
         try:
@@ -2226,8 +1981,8 @@ def export_layout(
             if isinstance(item, qgc.QgsLayoutItemMap) or isinstance(item, qgc.QgsLayoutItemPage):
                 item.setBackgroundEnabled(True)
                 item.setBackgroundColor(QColor(255, 255, 255, 255))
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 2229, exc)
 
     ext = fmt.lower()
     if ext in ("jpg", "jpeg"):
@@ -2271,8 +2026,8 @@ def export_layout(
                     item_y = item.pos().y()
                 elif hasattr(item, "pagePositionWithUnits"):
                     item_y = item.pagePositionWithUnits().y()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Repli sur exception (%s:%d) : %s", __name__, 2274, exc)
 
             should_hide = False
             if item_id and item_id in to_hide:
@@ -2720,8 +2475,8 @@ def run_export(
                     # Purge du filtre
                     try:
                         layer.setSubsetString("")
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 2723, exc)
                     node = root.findLayer(layer.id())
                     if node:
                         node.setItemVisibilityChecked(False)
@@ -2772,8 +2527,8 @@ def run_export(
                                 if layer:
                                     try:
                                         get_qgis_project().removeMapLayer(layer.id())
-                                    except Exception:
-                                        pass
+                                    except Exception as exc:
+                                        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 2775, exc)
                                 layer = QgsVectorLayer(str(coeur_path), resolved_name, "ogr")
                                 if layer.isValid():
                                     from PyQt5.QtGui import QColor
@@ -2793,8 +2548,8 @@ def run_export(
                                 if layer:
                                     try:
                                         get_qgis_project().removeMapLayer(layer.id())
-                                    except Exception:
-                                        pass
+                                    except Exception as exc:
+                                        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 2796, exc)
                                 layer = QgsVectorLayer(str(aoa_path), resolved_name, "ogr")
                                 if layer.isValid():
                                     get_qgis_project().addMapLayer(layer, True)
@@ -3196,462 +2951,12 @@ def main() -> None:
         app.exitQgis()
 
 
-def _extract_legend_info(layer, lcfg):
-    """Extrait les informations de légende (titre, items) depuis le QgsVectorLayer."""
-    is_coeur = "coeur_parc" in layer.name().lower() or "coeur_data_gouv_pnforets" in layer.name().lower()
-    if "pochoir" in lcfg.layer_name.lower() or "pochoir" in layer.name().lower() or ("contexte" == getattr(lcfg, "layer_role", "") and not is_coeur):
-        return None
-        
-    title = lcfg.legend_label or lcfg.layer_name
-    if is_coeur and (not title or title == "coeur_parc"):
-        title = "Cœur de Parc National"
-    items = []
-    
-    renderer = layer.renderer()
-    if not renderer:
-        return None
-        
-    rtype = renderer.type()
-    
-    # Lot 1 : Accès au renderer imbriqué pour les clusters
-    if rtype == "pointCluster" and hasattr(renderer, "embeddedRenderer"):
-        embedded = renderer.embeddedRenderer()
-        if embedded:
-            renderer = embedded
-            rtype = renderer.type()
-
-    # Extraction des valeurs réelles pour filtrer les catégories vides
-    present_values = set()
-    features_exist = False
-    
-    class_field = None
-    if hasattr(renderer, "classAttribute") and callable(renderer.classAttribute):
-        class_field = renderer.classAttribute()
-    if not class_field:
-        class_field = getattr(lcfg, "field", None)
-    if class_field and not isinstance(class_field, str):
-        class_field = str(class_field)
-    
-    if rtype in ("categorizedSymbol", "graduatedSymbol"):
-        field_idx = layer.fields().indexFromName(class_field) if class_field else -1
-        from qgis.core import QgsExpression, QgsExpressionContext, QgsExpressionContextUtils
-        expr = QgsExpression(class_field) if (class_field and field_idx < 0) else None
-        context = QgsExpressionContext()
-        if expr:
-            for scope in QgsExpressionContextUtils.globalProjectLayerScopes(layer):
-                context.appendScope(scope)
-            context.setFields(layer.fields())
-            expr.prepare(context)
-            
-        for feature in layer.getFeatures():
-            features_exist = True
-            if field_idx >= 0:
-                val = feature.attribute(field_idx)
-            elif expr:
-                context.setFeature(feature)
-                val = expr.evaluate(context)
-            else:
-                val = None
-            if val is not None:
-                present_values.add(val)
-
-    base_shape = getattr(lcfg, "symbol_shape", "square") or "square"
-    if layer.geometryType() == 2 and getattr(lcfg, "geometry_mode", "") == "polygon_fill":
-        base_shape = "square"
-
-    if rtype == "singleSymbol":
-        from qgis.core import QgsFeatureRequest
-        has_any = False
-        for _ in layer.getFeatures(QgsFeatureRequest().setLimit(1)):
-            has_any = True
-            break
-        if not has_any:
-            return None
-        
-        color = "#000000"
-        if renderer.symbol() and renderer.symbol().color():
-            c = renderer.symbol().color()
-            color = f"#{c.red():02x}{c.green():02x}{c.blue():02x}{c.alpha():02x}"
-            
-        items.append({"label": title, "color": color, "shape": base_shape})
-        title = None
-    elif rtype == "categorizedSymbol":
-        present_str_values = {str(v).lower() for v in present_values}
-        for cat in renderer.categories():
-            val = cat.value()
-            if val == "" or val is None: continue
-            if str(val).lower() not in present_str_values: continue
-            
-            color = "#000000"
-            if cat.symbol() and cat.symbol().color():
-                c = cat.symbol().color()
-                color = f"#{c.red():02x}{c.green():02x}{c.blue():02x}{c.alpha():02x}"
-                
-            label = cat.label() or str(val)
-            items.append({"label": label, "color": color, "shape": base_shape})
-    elif rtype == "graduatedSymbol":
-        present_numeric_values = []
-        for v in present_values:
-            try:
-                present_numeric_values.append(float(v))
-            except (ValueError, TypeError):
-                pass
-        seen_labels = set()
-        for range_ in renderer.ranges():
-            has_features = False
-            for v in present_numeric_values:
-                if range_.lowerValue() <= v <= range_.upperValue():
-                    has_features = True
-                    break
-            if not has_features:
-                continue
-                
-            color = "#000000"
-            if range_.symbol() and range_.symbol().color():
-                c = range_.symbol().color()
-                color = f"#{c.red():02x}{c.green():02x}{c.blue():02x}{c.alpha():02x}"
-            lower = range_.lowerValue()
-            upper = range_.upperValue()
-            if lower.is_integer() and upper.is_integer():
-                low_int, upp_int = int(lower), int(upper)
-                label = f"{low_int}" if low_int == upp_int else f"{low_int} - {upp_int}"
-            else:
-                label = f"{lower:.2f} - {upper:.2f}".replace('.', ',') if f"{lower:.2f}" != f"{upper:.2f}" else f"{lower:.2f}".replace('.', ',')
-            if label in seen_labels:
-                continue
-            seen_labels.add(label)
-            items.append({"label": label, "color": color, "shape": base_shape})
-    elif rtype == "RuleRenderer" or rtype == "ruleRenderer":
-        root_rule = renderer.rootRule()
-        if root_rule:
-            matching_rules = set()
-            from qgis.core import QgsExpressionContext, QgsExpressionContextUtils
-            context = QgsExpressionContext()
-            for scope in QgsExpressionContextUtils.globalProjectLayerScopes(layer):
-                context.appendScope(scope)
-            context.setFields(layer.fields())
-            
-            for feature in layer.getFeatures():
-                context.setFeature(feature)
-                for rule in root_rule.children():
-                    if rule.active() and rule.symbol():
-                        expr = rule.filter()
-                        if not expr or expr.evaluate(context):
-                            matching_rules.add(rule.label())
-            
-            for rule in root_rule.children():
-                if not rule.symbol(): continue
-                label = rule.label()
-                if not label or label.strip() == "": continue
-                if label not in matching_rules: continue
-                
-                label_lower = label.lower()
-                if "agri" in label_lower or "sécheresse" in label_lower or "secheresse" in label_lower:
-                    continue
-                    
-                color = rule.symbol().color().name()
-                items.append({"label": label, "color": color, "shape": base_shape})
-            
-    if not items:
-        logger.warning("Aucun item de légende extrait pour la couche '%s' (rtype=%s)", title or lcfg.layer_name, rtype)
-        return None
-        
-    return {"title": title, "items": items}
-
-
-def _normalize_hex_color(color_str: str) -> str:
-    """Normalise un code couleur hexadécimal (retrait canal alpha 'ff', minuscule, trim)."""
-    s = str(color_str or "").strip().lower()
-    if s.startswith("#"):
-        raw = s[1:]
-        if len(raw) == 8 and raw.endswith("ff"):
-            raw = raw[:6]
-        return f"#{raw}"
-    return s
-
-
-def _deduplicate_legend_data(legend_data: list[dict], is_brochure: bool = False) -> list[dict]:
-    """Fusionne et déduplique les entrées de légende cartographique (notamment en cas de millésimes multiples)."""
-    if not legend_data:
-        return []
-
-    if is_brochure:
-        seen_items: set[tuple[str, str]] = set()
-        unique_items: list[dict] = []
-        for group in legend_data:
-            for item in group.get("items", []):
-                lbl = str(item.get("label", "")).strip().lower()
-                col = _normalize_hex_color(item.get("color", ""))
-                if not lbl:
-                    continue
-                key = (lbl, col)
-                if key not in seen_items:
-                    seen_items.add(key)
-                    item_copy = dict(item)
-                    item_copy["color"] = col
-                    unique_items.append(item_copy)
-                else:
-                    for ui in unique_items:
-                        if (str(ui.get("label", "")).strip().lower(), _normalize_hex_color(ui.get("color", ""))) == key:
-                            if ui.get("shape") != "circle" and item.get("shape") == "circle":
-                                ui["shape"] = "circle"
-                            break
-        def _legend_order_key(it: dict) -> int:
-            lbl = str(it.get("label", "")).lower()
-            if "pej" in lbl or "judiciaire" in lbl:
-                return 0
-            if "pve" in lbl or "électronique" in lbl or "electronique" in lbl:
-                return 1
-            if "conforme" in lbl:
-                return 2
-            if "infraction" in lbl and ("contrôle" in lbl or "controle" in lbl):
-                return 3
-            if "contrôle" in lbl or "controle" in lbl:
-                return 4
-            if "infect" in lbl:
-                return 5
-            if "risque" in lbl:
-                return 6
-            if "agrain" in lbl or "interd" in lbl:
-                return 7
-            if "coeur" in lbl or "cœur" in lbl:
-                return 8
-            if "aoa" in lbl:
-                return 9
-            return 10
-
-        unique_items.sort(key=_legend_order_key)
-        return [{"title": None, "items": unique_items}] if unique_items else []
-
-    merged_groups: list[dict] = []
-    group_map: dict[str, dict] = {}
-
-    for group in legend_data:
-        raw_title = group.get("title")
-        title_key = str(raw_title).strip().lower() if raw_title else ""
-
-        if title_key not in group_map:
-            new_group: dict = {
-                "title": raw_title,
-                "items": [],
-                "_seen_items": set(),
-            }
-            group_map[title_key] = new_group
-            merged_groups.append(new_group)
-
-        target = group_map[title_key]
-        for item in group.get("items", []):
-            lbl = str(item.get("label", "")).strip().lower()
-            col = _normalize_hex_color(item.get("color", ""))
-            if not lbl:
-                continue
-            item_key = (lbl, col)
-            if item_key not in target["_seen_items"]:
-                target["_seen_items"].add(item_key)
-                item_copy = dict(item)
-                item_copy["color"] = col
-                target["items"].append(item_copy)
-            else:
-                for ti in target["items"]:
-                    if (str(ti.get("label", "")).strip().lower(), _normalize_hex_color(ti.get("color", ""))) == item_key:
-                        if ti.get("shape") != "circle" and item.get("shape") == "circle":
-                            ti["shape"] = "circle"
-                        break
-
-    for g in merged_groups:
-        g.pop("_seen_items", None)
-
-    return [g for g in merged_groups if g["items"]]
-
-
-
-def _draw_legend_on_image(image_path, legend_data):
-    """Dessine une légende via Pillow directement sur le PNG exporté."""
-    if not legend_data:
-        return
-
-    is_brochure = "_brochure" in image_path.name.lower()
-    legend_data = _deduplicate_legend_data(legend_data, is_brochure=is_brochure)
-    if not legend_data:
-        return
-
-    try:
-        from PIL import Image, ImageDraw, ImageFont
-    except ImportError:
-        logger.warning("Pillow n'est pas installé, la légende ne peut pas être dessinée sur %s", image_path.name)
-        return
-
-    try:
-        img = Image.open(image_path)
-        img = img.convert("RGBA")
-    except Exception as e:
-        logger.error("Erreur d'ouverture de l'image %s : %s", image_path.name, e)
-        return
-
-    total_items = sum(len(g.get("items", [])) for g in legend_data)
-
-    if is_brochure:
-        padding = 12
-        rect_size = 16
-        line_spacing = 24
-        title_spacing = 0
-        section_spacing = 8
-        font_title_sz = 14
-        font_text_sz = 13
-        line_step_text = 18
-        line_step_item = 22
-    else:
-        scale_f = min(1.0, 5.0 / total_items) if total_items > 5 else 1.0
-        padding = max(14, int(30 * scale_f))
-        rect_size = max(18, int(35 * scale_f))
-        line_spacing = max(24, int(50 * scale_f))
-        title_spacing = max(26, int(55 * scale_f))
-        section_spacing = max(10, int(20 * scale_f))
-        font_title_sz = max(18, int(35 * scale_f))
-        font_text_sz = max(14, int(28 * scale_f))
-        line_step_text = max(18, int(35 * scale_f))
-        line_step_item = max(18, int(35 * scale_f))
-
-    font_title = None
-    font_text = None
-    bold_candidates = [
-        "arialbd.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-        "DejaVuSans-Bold.ttf",
-    ]
-    regular_candidates = [
-        "arial.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "DejaVuSans.ttf",
-    ]
-
-    for cand in bold_candidates:
-        try:
-            font_title = ImageFont.truetype(cand, font_title_sz)
-            break
-        except Exception:
-            pass
-    if font_title is None:
-        font_title = ImageFont.load_default()
-
-    for cand in regular_candidates:
-        try:
-            font_text = ImageFont.truetype(cand, font_text_sz)
-            break
-        except Exception:
-            pass
-    if font_text is None:
-        font_text = ImageFont.load_default()
-
-    import textwrap
-
-    max_w = 0
-    total_h = padding * 2
-
-    for group in legend_data:
-        title = group.get("title")
-        if title and not is_brochure:
-            if hasattr(font_title, "getbbox"):
-                w = font_title.getbbox(title)[2] - font_title.getbbox(title)[0]
-            else:
-                w = font_title.getsize(title)[0]
-            max_w = max(max_w, w)
-            total_h += title_spacing
-
-        for item in group.get("items", []):
-            label = item["label"]
-            lines = textwrap.wrap(label, width=30) if len(label) > 30 else [label]
-            max_item_w = 0
-            for line in lines:
-                if hasattr(font_text, "getbbox"):
-                    w = font_text.getbbox(line)[2] - font_text.getbbox(line)[0]
-                else:
-                    w = font_text.getsize(line)[0]
-                max_item_w = max(max_item_w, w)
-            max_w = max(max_w, rect_size + (10 if is_brochure else 15) + max_item_w)
-            total_h += line_spacing + (len(lines) - 1) * line_step_item
-
-        total_h += section_spacing
-
-    total_h -= section_spacing
-    total_w = max_w + padding * 2
-
-    img_w, img_h = img.size
-
-    # Positionnement de la légende dans le coin supérieur droit en évitant le cartouche/logo OFB
-    right_margin = 15
-    start_x = img_w - total_w - right_margin
-    margin_top = 15 if is_brochure else int(img_h * (10 / 210))
-    max_bottom = img_h - int(img_h * (45 / 210)) if not is_brochure else img_h - 15
-    start_y = margin_top
-
-    if start_y + total_h > max_bottom:
-        total_h = min(total_h, max_bottom - start_y)
-
-    overlay = Image.new('RGBA', img.size, (255, 255, 255, 0))
-    overlay_draw = ImageDraw.Draw(overlay)
-
-    rect_coords = [start_x, start_y, start_x + total_w, start_y + total_h]
-    overlay_draw.rectangle(rect_coords, fill=(255, 255, 255, 220), outline=(100, 100, 100, 255), width=1 if is_brochure else 2)
-
-    cur_y = start_y + padding
-
-    def hex_to_rgb(hex_str):
-        hex_str = hex_str.lstrip('#')
-        if len(hex_str) == 6:
-            return (int(hex_str[0:2], 16), int(hex_str[2:4], 16), int(hex_str[4:6], 16), 255)
-        elif len(hex_str) == 8:
-            return (int(hex_str[0:2], 16), int(hex_str[2:4], 16), int(hex_str[4:6], 16), int(hex_str[6:8], 16))
-        return (0, 0, 0, 255)
-
-    for group in legend_data:
-        title = group.get("title")
-        if title and not is_brochure:
-            overlay_draw.text((start_x + padding, cur_y), title, font=font_title, fill=(0, 0, 0, 255))
-            cur_y += title_spacing
-
-        for item in group.get("items", []):
-            rgb = hex_to_rgb(item["color"])
-            shape = item.get("shape", "square")
-            lines = textwrap.wrap(item["label"], width=30) if len(item["label"]) > 30 else [item["label"]]
-            box_coords = [start_x + padding, cur_y, start_x + padding + rect_size, cur_y + rect_size]
-
-            if shape == "circle":
-                overlay_draw.ellipse(box_coords, fill=rgb, outline=(0, 0, 0, 255), width=1)
-            elif shape == "diamond":
-                mx = start_x + padding + rect_size / 2
-                my = cur_y + rect_size / 2
-                overlay_draw.polygon([
-                    (mx, cur_y),
-                    (start_x + padding + rect_size, my),
-                    (mx, cur_y + rect_size),
-                    (start_x + padding, my)
-                ], fill=rgb, outline=(0, 0, 0, 255))
-            elif shape == "triangle":
-                mx = start_x + padding + rect_size / 2
-                overlay_draw.polygon([
-                    (mx, cur_y),
-                    (start_x + padding + rect_size, cur_y + rect_size),
-                    (start_x + padding, cur_y + rect_size)
-                ], fill=rgb, outline=(0, 0, 0, 255))
-            else:
-                overlay_draw.rectangle(box_coords, fill=rgb, outline=(0, 0, 0, 255), width=1)
-            for j, line in enumerate(lines):
-                overlay_draw.text((start_x + padding + rect_size + (10 if is_brochure else 15), cur_y - (1 if is_brochure else 2) + j * line_step_text), line, font=font_text, fill=(0, 0, 0, 255))
-            cur_y += line_spacing + (len(lines) - 1) * line_step_item
-
-        cur_y += section_spacing
-
-    img = Image.alpha_composite(img, overlay)
-    img = img.convert("RGB")
-    try:
-        img.save(image_path)
-    except Exception as e:
-        logger.error("Erreur de sauvegarde de la légende sur %s : %s", image_path.name, e)
+from core.cartographie._legend_renderer import (
+    _extract_legend_info,
+    _normalize_hex_color,
+    _deduplicate_legend_data,
+    _draw_legend_on_image,
+)
 
 def _crop_image_whitespace(image_path: Path, padding_px: int = 15) -> None:
     """Rogne les marges blanches superflues autour du contenu de l'image de carte (conservation du ratio naturel)."""
@@ -3679,9 +2984,6 @@ def _crop_image_whitespace(image_path: Path, padding_px: int = 15) -> None:
 if __name__ == "__main__":
     try:
         main()
-    except Exception as e:
-        logger.exception("Erreur fatale: %s", e)
-        sys.exit(1)
     except Exception as e:
         logger.exception("Erreur fatale: %s", e)
         sys.exit(1)

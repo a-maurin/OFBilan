@@ -227,8 +227,8 @@ def _generate_dept_vignette(
                     patch = _shapely_to_pathpatch(poly_geom, ax.transData)
                     ax.add_patch(patch)
                     hb.set_clip_path(patch)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Repli sur exception (%s:%d) : %s", __name__, 230, exc)
 
                 cbar = fig.colorbar(hb, ax=ax, orientation='horizontal', pad=0.02, shrink=0.25, aspect=12)
                 cbar.set_label('Pression de contrôle (faible -> forte)', fontsize=cbar_fontsize, color=dept_ec)
@@ -358,8 +358,8 @@ def _generate_region_choropleth(
                         patch = _shapely_to_pathpatch(poly_geom, ax.transData)
                         ax.add_patch(patch)
                         hb.set_clip_path(patch)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 361, exc)
 
                     cbar = fig.colorbar(hb, ax=ax, orientation='horizontal', pad=0.02, shrink=cbar_shrink, aspect=20)
                     cbar.ax.set_title(cbar_title_text, fontsize=cbar_title_fontsize, color=dept_ec, pad=2)
@@ -475,8 +475,8 @@ def _generate_region_choropleth(
             fig.savefig(str(out_path), dpi=150, bbox_inches="tight", facecolor=fond_carte)
             plt.close(fig)
             return out_path
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Repli sur exception (%s:%d) : %s", __name__, 478, exc)
     return out_path
 
 
@@ -500,8 +500,8 @@ def render_sec_region_dashboard(ctx: Any) -> None:
                 from core.chemins_projet import PROJECT_ROOT
                 from core.engine.agregations_region import agregation_region_coeur_vs_aoa
                 agregation_region_coeur_vs_aoa(ctx.point, ctx.pej, ctx.pve, ctx.dept_code, ctx.out_dir, ctx.echelle, ctx.code, project_root=PROJECT_ROOT)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Repli sur exception (%s:%d) : %s", __name__, 503, exc)
 
         if csv_coeur_path.exists():
             try:
@@ -517,8 +517,8 @@ def render_sec_region_dashboard(ctx: Any) -> None:
                     kf.append((f"{ops_total}", "Opérations AOA (Total PNF)"))
                     kf.append((f"{ops_coeur}", "Opérations en Cœur de parc"))
                     kf.append((f"{pve_tot} PVe | {pej_tot} PEJ | {pa_tot} PA", "Procédures sur le périmètre PNF"))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Repli sur exception (%s:%d) : %s", __name__, 520, exc)
 
     if not kf:
         if ctx.nb_ops:
@@ -791,8 +791,8 @@ def render_sec_region_dashboard(ctx: Any) -> None:
                     ctx.builder.story.append(Spacer(1, 2))
                     ctx.builder.story.append(Paragraph(note_coeur_txt, style_note_coeur))
                     ctx.builder.add_spacer(6)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Repli sur exception (%s:%d) : %s", __name__, 794, exc)
 
         # 2. Infographie Typologie des Usagers
         csv_usag = ctx.out_dir / "controles_global_par_usager.csv"
@@ -846,8 +846,8 @@ def render_sec_region_dashboard(ctx: Any) -> None:
                         ctx.builder.story.append(grid_table)
                     else:
                         ctx.builder.story.append(tbl_u)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Repli sur exception (%s:%d) : %s", __name__, 849, exc)
 
         ctx.builder.story.append(PageBreak())
 
@@ -1030,8 +1030,8 @@ def render_sec_region_fiches(ctx: PdfContext) -> None:
             df_nc = pd.read_csv(csv_nc, sep=";", encoding="utf-8")
             if not df_nc.empty and "departement" in df_nc.columns:
                 df_nc["departement"] = df_nc["departement"].astype(str)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Repli sur exception (%s:%d) : %s", __name__, 1033, exc)
 
     df_mail = pd.DataFrame()
     csv_mail = ctx.out_dir / "maillage_communes_dept.csv"
@@ -1040,8 +1040,8 @@ def render_sec_region_fiches(ctx: PdfContext) -> None:
             df_mail = pd.read_csv(csv_mail, sep=";", encoding="utf-8")
             if not df_mail.empty and "departement" in df_mail.columns:
                 df_mail["departement"] = df_mail["departement"].astype(str)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Repli sur exception (%s:%d) : %s", __name__, 1043, exc)
 
     df_usg_dept = pd.DataFrame()
     csv_usg_dept = ctx.out_dir / "usagers_par_dept.csv"
@@ -1050,16 +1050,16 @@ def render_sec_region_fiches(ctx: PdfContext) -> None:
             df_usg_dept = pd.read_csv(csv_usg_dept, sep=";", encoding="utf-8")
             if not df_usg_dept.empty and "departement" in df_usg_dept.columns:
                 df_usg_dept["departement"] = df_usg_dept["departement"].astype(str)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Repli sur exception (%s:%d) : %s", __name__, 1053, exc)
 
     dept_dir = ctx.out_dir / "departements"
     if dept_dir.exists():
         for old_f in dept_dir.glob("Fiche_Dept_*.pdf"):
             try:
                 old_f.unlink()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Repli sur exception (%s:%d) : %s", __name__, 1061, exc)
     dept_dir.mkdir(parents=True, exist_ok=True)
 
     title_sec2 = ctx.section_title.get("sec_region_fiches", "2. Fiches départementales")
@@ -1096,8 +1096,8 @@ def render_sec_region_fiches(ctx: PdfContext) -> None:
                     df_coeur["departement"] = df_coeur["departement"].astype(str)
                     sub_c = df_coeur[(df_coeur["departement"] == dept_str) & (df_coeur["zonage"] == "Cœur de parc")]
                     ops_coeur_dept = int(sub_c["nb_operations"].sum()) if not sub_c.empty else 0
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Repli sur exception (%s:%d) : %s", __name__, 1099, exc)
 
         # Récupération Taux de non-conformité et Maillage communal
         pct_nc_str = "0 %"
@@ -1358,7 +1358,7 @@ def render_sec_region_fiches(ctx: PdfContext) -> None:
                 
             b_dept.build()
         except Exception as e_dept_pdf:
-            pass
+            logger.warning("Repli sur exception (%s:%d) : %s", __name__, 1360, e_dept_pdf)
 
 
 def render_sec_region_detail(ctx: PdfContext) -> None:

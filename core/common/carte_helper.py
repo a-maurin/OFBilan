@@ -116,8 +116,8 @@ def resolve_map_png_path(
         p = Path(pid)
         if p.exists() and p.is_file():
             return p.resolve()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 119, exc)
 
     from core.common.cartographie_config import parse_cartography_catalog
 
@@ -596,8 +596,8 @@ def ensure_maps_for_profiles(
                     try:
                         obs.unlink()
                         logger.info("Ancien résidu de carte nettoyé : %s", obs.name)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 599, exc)
 
         m = resolve_map_png_path(
             pid,
@@ -661,4 +661,4 @@ def ensure_maps_for_profiles(
     if unresolved:
         _warn_unresolved_cartes(unresolved, carto_dept, qgis_was_available=qgis_ok)
 
-    return result
+    return result

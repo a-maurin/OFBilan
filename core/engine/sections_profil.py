@@ -32,12 +32,21 @@ Sections traitées :
 ========================================================================================
 """
 from pathlib import Path
+import re
 import pandas as pd
 
 from core.engine.pdf_context import PdfContext
 from core.common.cartographie_config import has_cartography_catalog, expected_map_filenames_for_selection
-from core.common.pdf_presentation_config import is_section_enabled, is_block_enabled, get_block_int, format_proc_detail_caption, slice_proc_detail_for_pdf, is_commentaires_auto_enabled
-from core.engine.commentaires_auto import build_comment_paragraph
+from core.common.pdf_presentation_config import (
+    format_perimetre_title_label,
+    format_proc_detail_caption,
+    get_block_int,
+    is_block_enabled,
+    is_commentaires_auto_enabled,
+    is_section_enabled,
+    slice_proc_detail_for_pdf,
+)
+from core.engine.commentaires_auto import build_comment_paragraph, format_number_fr, pluralize
 from core.common.pdf_table_sort import (
     PDF_LABEL_CTRL_LOCATIONS,
     PDF_LABEL_CTRL_LOCATIONS_SHORT,
@@ -47,11 +56,11 @@ from core.common.pdf_table_sort import (
     sort_dataframe_desc as _sort_desc,
 )
 from core.common.percent_format import format_pct_int_from_rate, tab_counts_to_pct_strings, int_percents_largest_remainder
-from core.engine.engine_pdf_helpers import nb_non_conformes_brut, truncate_with_dash as _truncate_with_dash, pct_table_cell as _pct_table_cell
+from core.engine.engine_pdf_helpers import nb_non_conformes_brut, pct_table_cell as _pct_table_cell
 from core.common.rendus_graphiques import chart_bar_stacked, chart_line_evolution, chart_pie, chart_bar_horizontal_stacked, chart_stackplot_resultats_domaine
 from core.common.utilitaires_metier import _load_csv_opt
 from core.common.dataframe_rollup import rollup_small_categories
-from core.common.pdf_utils import ofb_table, truncate_text_to_width, wrap_plain_text_for_pdf_paragraph
+from core.common.pdf_utils import ofb_table, wrap_cell_for_col_width, wrap_plain_text_for_pdf_paragraph
 from core.common.pdf_usagers_domaine_table import build_usagers_x_domaine_pdf_rows, resolve_usagers_x_domaine_header_layout, resolve_usagers_x_domaine_header_font_size, resolve_usagers_x_domaine_header_max_lines, usagers_x_domaine_col_widths
 from core.common.pdf_shared_sections import add_procedures_par_type_usager_subsection, build_filtered_glossary_rows, build_sec6_methodology_context, build_sec6_methodology_html, load_glossary_config
 from core.engine.generation_pdf_profil import _build_rows_resultats_controles_pdf, resolve_ventilation_mode_global
@@ -61,6 +70,33 @@ from PIL import Image as PILImage
 _ROOT = Path(__file__).resolve().parents[2]
 from reportlab.lib.units import mm
 from reportlab.platypus import Image as RLImage, Paragraph, Spacer
+
+def _charts_cfg(ctx: PdfContext) -> dict:
+    """Retourne les options de graphiques configurées dans le gabarit/présentation."""
+    cfg = ctx.presentation_cfg.get("charts") if isinstance(ctx.presentation_cfg, dict) else None
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _pie_legend_position(ctx: PdfContext) -> str:
+    pie_cfg = _charts_cfg(ctx).get("pie")
+    if isinstance(pie_cfg, dict) and pie_cfg.get("legend_position"):
+        return str(pie_cfg["legend_position"]).strip().lower()
+    return "right"
+
+
+def _pie_width_ratio(ctx: PdfContext, default_ratio: float) -> float:
+    return max(0.76, float(default_ratio)) if _pie_legend_position(ctx) == "right" else float(default_ratio)
+
+
+def _stacked_min_label_ratio(ctx: PdfContext) -> float:
+    sb_cfg = _charts_cfg(ctx).get("stacked_bar")
+    if isinstance(sb_cfg, dict) and sb_cfg.get("min_segment_label_ratio") is not None:
+        try:
+            return float(sb_cfg["min_segment_label_ratio"])
+        except (TypeError, ValueError):
+            pass
+    return 0.045
+
 
 def _chart_pie_compact_legend_kw(
     n_categories: int,
@@ -113,8 +149,15 @@ def render_sec1(ctx: PdfContext) -> None:
         )
 
 
+def _table_caption_if_distinct(ctx: PdfContext, caption: str) -> str:
+    sections_cfg = (ctx.presentation_cfg or {}).get("sections") if isinstance(ctx.presentation_cfg, dict) else {}
+    show_dup = bool(sections_cfg.get("show_duplicate_table_captions", True)) if isinstance(sections_cfg, dict) else True
+    return caption if show_dup else ""
+
+
 def render_sec2_chap(ctx: PdfContext) -> None:
-    ctx.builder.add_section("sec2_chap", ctx.section_title["sec2_chap"])
+    sid = "sec2_chap" if "sec2_chap" in ctx.section_title else "sec2"
+    ctx.builder.add_section(sid, ctx.section_title[sid])
 
 
 def render_sec21(ctx: PdfContext) -> None:
@@ -190,21 +233,17 @@ def render_sec21(ctx: PdfContext) -> None:
             )
         )
         if is_block_enabled(ctx.presentation_cfg, "sec21.show_table", True):
+            im_cfg = ctx.tables_layout.get("indicateurs_mensuels") if isinstance(ctx.tables_layout, dict) else {}
+            ratios = im_cfg.get("col_widths_ratios") if isinstance(im_cfg, dict) else None
+            if not (isinstance(ratios, list) and len(ratios) == 7):
+                ratios = [0.11, 0.16, 0.19, 0.24, 0.10, 0.10, 0.10]
             ctx.builder.add_table(
                 tbl,
                 caption=(
                     f"{cap} "
-                    f"({PDF_LABEL_CTRL_LOCATIONS_SHORT}, PVe, PEJ, et PA)"
+                    f"({PDF_LABEL_CTRL_LOCATIONS_SHORT}, PEJ, PA et PVe)"
                 ),
-                col_widths=[
-                    ctx.avail_w * 0.12,
-                    ctx.avail_w * 0.14,
-                    ctx.avail_w * 0.18,
-                    ctx.avail_w * 0.14,
-                    ctx.avail_w * 0.14,
-                    ctx.avail_w * 0.14,
-                    ctx.avail_w * 0.14,
-                ],
+                col_widths=[ctx.avail_w * float(r) for r in ratios],
                 col_aligns=["RIGHT", "RIGHT", "RIGHT", "RIGHT", "RIGHT", "RIGHT", "RIGHT"],
             )
 
@@ -227,6 +266,7 @@ def render_sec21(ctx: PdfContext) -> None:
             for _, row in ctx.agg_periode.iterrows()
         ]
         non_conformes = [int(v) for v in ctx.agg_periode["nb_localisations_non_conformes"].tolist()]
+        min_lbl_ratio = _stacked_min_label_ratio(ctx)
         stacked_ctrl_path = chart_bar_stacked(
             period_labels,
             {"Conformes": conformes, "Non-conformes": non_conformes},
@@ -237,6 +277,7 @@ def render_sec21(ctx: PdfContext) -> None:
             legend_fontsize=ctx.legend_fontsize,
             legend_ncol_max=ctx.legend_ncol_max,
             figure_scale=ctx.figure_scale,
+            min_segment_label_ratio=min_lbl_ratio,
         )
         if is_block_enabled(ctx.presentation_cfg, "sec21.show_chart_controles", True):
             ctx.builder.add_image(Path(stacked_ctrl_path), width_ratio=ctx.chart_bar_w)
@@ -259,6 +300,7 @@ def render_sec21(ctx: PdfContext) -> None:
                 legend_fontsize=ctx.legend_fontsize,
                 legend_ncol_max=ctx.legend_ncol_max,
                 figure_scale=ctx.figure_scale,
+                min_segment_label_ratio=min_lbl_ratio,
             )
             ctx.builder.add_image(Path(stacked_proc_path), width_ratio=ctx.chart_bar_w)
 
@@ -347,7 +389,7 @@ def render_sec22(ctx: PdfContext) -> None:
             tbl.append([str(row["domaine"]), nb_ops_str, str(int(row["nb"])), str(int(row["nb_pej"]))])
         ctx.builder.add_table(
             tbl,
-            caption="Répartition de l'activité par domaines (contrôles + PEJ)",
+            caption=_table_caption_if_distinct(ctx, "Répartition de l'activité par domaines (contrôles + PEJ)"),
             col_widths=[ctx.avail_w * 0.45, ctx.avail_w * 0.17, ctx.avail_w * 0.19, ctx.avail_w * 0.19],
             col_aligns=["LEFT", "RIGHT", "RIGHT", "RIGHT"],
         )
@@ -357,7 +399,7 @@ def render_sec22(ctx: PdfContext) -> None:
                 style="BodySmall",
             )
         if not df_dom.empty:
-            pie_data = {str(row["domaine"])[:34]: int(row["total_act"]) for _, row in df_dom.iterrows() if int(row["total_act"]) > 0}
+            pie_data = {str(row["domaine"]): int(row["total_act"]) for _, row in df_dom.iterrows() if int(row["total_act"]) > 0}
             if is_block_enabled(ctx.presentation_cfg, "sec22.show_pie", True) and pie_data:
                 pie_path = chart_pie(
                     pie_data,
@@ -370,8 +412,9 @@ def render_sec22(ctx: PdfContext) -> None:
                         legend_ncol_max=ctx.legend_ncol_max,
                     ),
                     figure_scale=ctx.ref_pie_fs,
+                    legend_position=_pie_legend_position(ctx),
                 )
-                ctx.builder.add_image(Path(pie_path), width_ratio=ctx.ref_pie_w)
+                ctx.builder.add_image(Path(pie_path), width_ratio=_pie_width_ratio(ctx, ctx.ref_pie_w))
     elif ctx.show_placeholder:
         ctx.builder.add_paragraph("Aucune donnée domaine disponible.")
 
@@ -396,6 +439,9 @@ def render_sec22theme(ctx: PdfContext) -> None:
             p_comm = build_comment_paragraph("sec21_themes", ctx)
             if p_comm:
                 ctx.builder.append_pending_paragraph(p_comm)
+        td_cfg = ctx.tables_layout.get("themes_domaine") if isinstance(ctx.tables_layout, dict) else {}
+        td_max_lines = int(td_cfg.get("wrap_max_lines", 3)) if isinstance(td_cfg, dict) else 3
+        theme_col_widths = [ctx.avail_w * 0.44, ctx.avail_w * 0.18, ctx.avail_w * 0.19, ctx.avail_w * 0.19]
         tbl = [["Thème", "Opérations", "Localisations", "Taux loc."]]
         for _, row in agg_theme_display.iterrows():
             taux_str = format_pct_int_from_rate(row.get("taux"))
@@ -404,11 +450,11 @@ def render_sec22theme(ctx: PdfContext) -> None:
                 nb_ops_str = str(int(nb_ops_val)) if pd.notna(nb_ops_val) else "0"
             except (ValueError, TypeError):
                 nb_ops_str = "0"
-            tbl.append([str(row["theme"])[:45], nb_ops_str, str(int(row["nb"])), taux_str])
+            tbl.append([wrap_cell_for_col_width(str(row["theme"]), theme_col_widths[0], max_lines=td_max_lines), nb_ops_str, str(int(row["nb"])), taux_str])
         ctx.builder.add_table(
             tbl,
-            caption=pdf_metric_caption("Nombre de contrôles par thèmes", "ctrl"),
-            col_widths=[ctx.avail_w * 0.44, ctx.avail_w * 0.18, ctx.avail_w * 0.19, ctx.avail_w * 0.19],
+            caption=_table_caption_if_distinct(ctx, pdf_metric_caption("Nombre de contrôles par thèmes", "ctrl")),
+            col_widths=theme_col_widths,
             col_aligns=["LEFT", "RIGHT", "RIGHT", "RIGHT"],
         )
     elif ctx.show_placeholder:
@@ -535,9 +581,10 @@ def render_sec22res(ctx: PdfContext) -> None:
                 legend_ncol_max=ctx.legend_ncol_max,
             ),
             figure_scale=ctx.ref_pie_fs,
+            legend_position=_pie_legend_position(ctx),
         )
         block.append(Spacer(1, 1 * mm))
-        block.append(_mk_centered_image(Path(pie_path), ctx.ref_pie_w))
+        block.append(_mk_centered_image(Path(pie_path), _pie_width_ratio(ctx, ctx.ref_pie_w)))
         block.append(Spacer(1, 1.5 * mm))
 
     if (
@@ -547,25 +594,46 @@ def render_sec22res(ctx: PdfContext) -> None:
         and {"Conforme", "Non-conforme", "En attente"}.issubset(res_par_dom.columns)
     ):
         df_dom = res_par_dom.head(10).copy()
-        dom_lbl = [str(v)[:34] for v in df_dom["domaine"].tolist()]
-        y1 = [float(v) for v in df_dom["Conforme"].tolist()]
-        y2 = [float(v) for v in df_dom["Non-conforme"].tolist()]
-        y3 = [float(v) for v in df_dom["En attente"].tolist()]
+        dom_chart_type = str(_charts_cfg(ctx).get("resultats_domaine_type", "bar_horizontal_stacked")).strip().lower()
+        y1 = [int(v) for v in df_dom["Conforme"].tolist()]
+        y2 = [int(v) for v in df_dom["Non-conforme"].tolist()]
+        y3 = [int(v) for v in df_dom["En attente"].tolist()]
         if sum(y1) + sum(y2) + sum(y3) > 0:
-            stack_path = chart_stackplot_resultats_domaine(
-                dom_lbl,
-                y1,
-                y2,
-                y3,
-                "Résultats des contrôles par domaine",
-                "Nombre de localisations",
-                ctx.tmp_dir,
-                "stack_global_resultats_domaine.png",
-                legend_fontsize=max(6.5, ctx.legend_fontsize - 1.0),
-                figure_scale=ctx.figure_scale * 0.72,
-            )
+            if dom_chart_type == "stackplot":
+                dom_lbl = [str(v)[:34] for v in df_dom["domaine"].tolist()]
+                dom_chart_path = chart_stackplot_resultats_domaine(
+                    dom_lbl,
+                    [float(v) for v in y1],
+                    [float(v) for v in y2],
+                    [float(v) for v in y3],
+                    "Résultats des contrôles par domaine",
+                    "Nombre de localisations",
+                    ctx.tmp_dir,
+                    "stack_global_resultats_domaine.png",
+                    legend_fontsize=max(6.5, ctx.legend_fontsize - 1.0),
+                    figure_scale=ctx.figure_scale * 0.72,
+                )
+                dom_img_w = ctx.chart_bar_w * 0.94
+            else:
+                dom_lbl = [str(v) for v in df_dom["domaine"].tolist()]
+                dom_series = {"Conforme": y1, "Non-conforme": y2}
+                if sum(y3) > 0:
+                    dom_series["En attente"] = y3
+                dom_chart_path = chart_bar_horizontal_stacked(
+                    dom_lbl,
+                    dom_series,
+                    "Résultats des contrôles par domaine",
+                    "Nombre de localisations",
+                    ctx.tmp_dir,
+                    "stack_global_resultats_domaine.png",
+                    legend_fontsize=max(6.5, ctx.legend_fontsize - 0.5),
+                    legend_ncol_max=ctx.legend_ncol_max,
+                    figure_scale=max(0.88, float(ctx.figure_scale) * 0.88),
+                    min_segment_label_ratio=_stacked_min_label_ratio(ctx),
+                )
+                dom_img_w = ctx.chart_bar_w * 0.94
             block.append(Spacer(1, 1 * mm))
-            block.append(_mk_centered_image(Path(stack_path), ctx.chart_bar_w * 0.94))
+            block.append(_mk_centered_image(Path(dom_chart_path), dom_img_w))
 
     show_cat_ctrl = is_block_enabled(ctx.presentation_cfg, "sec23.show_categories_controles", False) or is_block_enabled(ctx.presentation_cfg, "sec22res.show_categories_controles", False)
     if show_cat_ctrl and ctx.categories_controles_df is not None and not ctx.categories_controles_df.empty:
@@ -610,9 +678,11 @@ def render_sec22res(ctx: PdfContext) -> None:
 
 def render_sec3(ctx: PdfContext) -> None:
     ctx.builder.add_section("sec3", ctx.section_title["sec3"])
+    pej_txt = pluralize(ctx.nb_pej, "procédure d'enquête judiciaire", "procédures d'enquête judiciaire")
+    pa_txt = pluralize(ctx.nb_pa, "procédure administrative", "procédures administratives")
+    pve_txt = pluralize(ctx.nb_pve, "procès-verbal électronique", "procès-verbaux électroniques")
     ctx.builder.add_paragraph(
-        f"Sur la période : {ctx.nb_pej} procédure(s) d'enquête judiciaire (PEJ), "
-        f"{ctx.nb_pa} procédure(s) administrative(s) (PA), {ctx.nb_pve} procès-verbal(aux) électronique(s) (PVe).",
+        f"Sur la période : {pej_txt} (PEJ), {pa_txt} (PA), {pve_txt} (PVe).",
     )
     pve_dom = _load_csv_opt(ctx.out_dir, "pve_global_par_domaine.csv")
     pej_dom = _load_csv_opt(ctx.out_dir, "pej_global_par_domaine.csv")
@@ -648,6 +718,9 @@ def render_sec3(ctx: PdfContext) -> None:
             key=lambda item: item[1]["pve"] + item[1]["pej"] + item[1]["pa"],
             reverse=True,
         )
+        td_cfg = ctx.tables_layout.get("themes_domaine") if isinstance(ctx.tables_layout, dict) else {}
+        td_max_lines = int(td_cfg.get("wrap_max_lines", 3)) if isinstance(td_cfg, dict) else 3
+        proc_col_widths = [ctx.avail_w * 0.44, ctx.avail_w * 0.14, ctx.avail_w * 0.14, ctx.avail_w * 0.14, ctx.avail_w * 0.14]
         tot_pve, tot_pej, tot_pa = 0, 0, 0
         for d_name, counts in sorted_domains:
             pv, pj, pa = counts["pve"], counts["pej"], counts["pa"]
@@ -656,7 +729,7 @@ def render_sec3(ctx: PdfContext) -> None:
                 tot_pve += pv
                 tot_pej += pj
                 tot_pa += pa
-                tbl_rows.append([d_name[:45], str(pv), str(pj), str(pa), str(tot)])
+                tbl_rows.append([wrap_cell_for_col_width(d_name, proc_col_widths[0], max_lines=td_max_lines), str(pv), str(pj), str(pa), str(tot)])
 
         tot_global = tot_pve + tot_pej + tot_pa
         if tot_global > 0:
@@ -664,7 +737,7 @@ def render_sec3(ctx: PdfContext) -> None:
             ctx.builder.add_table(
                 tbl_rows,
                 caption="Synthèse des procédures par domaine d'activité",
-                col_widths=[ctx.avail_w * 0.44, ctx.avail_w * 0.14, ctx.avail_w * 0.14, ctx.avail_w * 0.14, ctx.avail_w * 0.14],
+                col_widths=proc_col_widths,
                 col_aligns=["LEFT", "RIGHT", "RIGHT", "RIGHT", "RIGHT"],
             )
 
@@ -725,6 +798,8 @@ def render_sec31(ctx: PdfContext) -> None:
         col_widths = [ctx.avail_w * 0.46, ctx.avail_w * 0.36, ctx.avail_w * 0.18]
         natinf_label_w = col_widths[0]
         theme_label_w = col_widths[1]
+        natinf_cfg = ctx.tables_layout.get("natinf") if isinstance(ctx.tables_layout, dict) else {}
+        natinf_max_lines = int(natinf_cfg.get("wrap_max_lines", 3)) if isinstance(natinf_cfg, dict) else 3
         tbl = [["Nature d'infraction (NATINF)", "Thème SNC", "Nombre PVe"]]
         for _, row in pve_natinf.head(15).iterrows():
             libelle = row.get("libelle_natinf") or row.get("LIBELLE_NATINF") or ""
@@ -738,8 +813,8 @@ def render_sec31(ctx: PdfContext) -> None:
                 theme_val = "Infractions hors périmètre SNC"
             tbl.append(
                 [
-                    truncate_text_to_width(str(nature), natinf_label_w),
-                    truncate_text_to_width(theme_val, theme_label_w),
+                    wrap_cell_for_col_width(str(nature), natinf_label_w, max_lines=natinf_max_lines),
+                    wrap_cell_for_col_width(theme_val, theme_label_w, max_lines=natinf_max_lines),
                     str(int(row["nb"])),
                 ]
             )
@@ -809,6 +884,8 @@ def render_sec32(ctx: PdfContext) -> None:
 
         col_widths = [ctx.avail_w * 0.85, ctx.avail_w * 0.15]
         natinf_label_w = col_widths[0]
+        natinf_cfg = ctx.tables_layout.get("natinf") if isinstance(ctx.tables_layout, dict) else {}
+        natinf_max_lines = int(natinf_cfg.get("wrap_max_lines", 3)) if isinstance(natinf_cfg, dict) else 3
         tbl = [["Nature d'infraction (NATINF)", "Nombre PEJ"]]
         for _, row in top_df.head(15).iterrows():
             libelle = row.get("libelle_natinf") or row.get("LIBELLE_NATINF") or ""
@@ -819,7 +896,7 @@ def render_sec32(ctx: PdfContext) -> None:
                 nature = code or "-"
             tbl.append(
                 [
-                    truncate_text_to_width(str(nature), natinf_label_w),
+                    wrap_cell_for_col_width(str(nature), natinf_label_w, max_lines=natinf_max_lines),
                     str(int(row["nb"])),
                 ]
             )
@@ -958,7 +1035,7 @@ def render_sec4(ctx: PdfContext) -> None:
     sec4_tbl_sp = 1.0
     sec4_img_sp = 0.8
     ctx.builder.add_section("sec4", ctx.section_title["sec4"], compact=True)
-    ctx.builder.add_paragraph("<i>Note importante : Le décompte des effectifs selon le type d'usager suit des règles spécifiques qui sont détaillées dans la notice méthodologique.</i>")
+    ctx.builder.append_pending_paragraph("<i>Note importante : Le décompte des effectifs selon le type d'usager suit des règles spécifiques qui sont détaillées dans la notice méthodologique.</i>")
     
     if is_section_enabled(ctx.presentation_cfg, "sec4", True) and (ctx.agg_usager is None or ctx.agg_usager.empty):
         if ctx.show_placeholder:
@@ -971,11 +1048,11 @@ def render_sec4(ctx: PdfContext) -> None:
             else 0
         )
         if is_block_enabled(ctx.presentation_cfg, "sec4.show_intro_text", True):
-            ctx.builder.add_paragraph("Répartition des usagers contrôlés par type (chaque type d’usager est compté avec son effectif).")
+            ctx.builder.append_pending_paragraph("Répartition des usagers contrôlés par type (chaque type d’usager est compté avec son effectif).")
         if is_block_enabled(ctx.presentation_cfg, "sec4.show_key_figures", True):
             ctx.builder.add_key_figures([
-                (str(total_usagers), "Total effectifs usagers"),
-                (str(nb_multi), "Fiches multi-usagers"),
+                (format_number_fr(total_usagers), "Total effectifs usagers"),
+                (format_number_fr(nb_multi), "Fiches multi-usagers"),
             ], spacer_after_mm=2.0)
         
         if is_commentaires_auto_enabled(ctx.presentation_cfg):
@@ -997,10 +1074,10 @@ def render_sec4(ctx: PdfContext) -> None:
             ctx.builder.add_table(tbl_u, caption="Usagers contrôlés par type", col_widths=[ctx.avail_w * 0.44, ctx.avail_w * 0.18, ctx.avail_w * 0.19, ctx.avail_w * 0.19], col_aligns=["LEFT", "RIGHT", "RIGHT", "RIGHT"], spacer_after_mm=sec4_tbl_sp)
 
         if is_block_enabled(ctx.presentation_cfg, "sec4.show_pie_usagers", True):
-            pie_data = {str(r["type_usager"])[:40]: int(r["nb"]) for _, r in ctx.agg_usager.iterrows()}
+            pie_data = {str(r["type_usager"]): int(r["nb"]) for _, r in ctx.agg_usager.iterrows()}
             if pie_data:
-                pie_path = chart_pie(pie_data, "Usagers contrôlés par type", ctx.tmp_dir, "pie_usagers.png", **_chart_pie_compact_legend_kw(len(pie_data), legend_fontsize=ctx.ref_pie_legend_fs, legend_ncol_max=ctx.legend_ncol_max), figure_scale=ctx.ref_pie_fs)
-                ctx.builder.add_image(Path(pie_path), width_ratio=min(0.48, ctx.ref_pie_w), spacer_after_mm=sec4_img_sp)
+                pie_path = chart_pie(pie_data, "Usagers contrôlés par type", ctx.tmp_dir, "pie_usagers.png", **_chart_pie_compact_legend_kw(len(pie_data), legend_fontsize=ctx.ref_pie_legend_fs, legend_ncol_max=ctx.legend_ncol_max), figure_scale=ctx.ref_pie_fs, legend_position=_pie_legend_position(ctx))
+                ctx.builder.add_image(Path(pie_path), width_ratio=_pie_width_ratio(ctx, min(0.48, ctx.ref_pie_w)), spacer_after_mm=sec4_img_sp)
 
         if is_block_enabled(ctx.presentation_cfg, "sec4.show_table_usagers_x_domaine", True) and ctx.cross_usager_dom is not None and not ctx.cross_usager_dom.empty:
             temp_cross = ctx.cross_usager_dom.copy()
@@ -1057,7 +1134,7 @@ def render_sec42(ctx: PdfContext) -> None:
         if is_block_enabled(ctx.presentation_cfg, "sec4.show_resultats_par_type_usager_chart", True):
             metrique_usagers = ctx.presentation_cfg.get("metrique_resultats_usagers", "effectifs")
             axis_label = "Effectifs d'usagers" if str(metrique_usagers).strip().lower() == "effectifs" else "Contrôles"
-            bar_path = chart_bar_horizontal_stacked(labels, series, "Résultats des contrôles par type d'usager", axis_label, ctx.tmp_dir, "bar_resultats_par_type_usager_global.png", legend_fontsize=max(6.5, ctx.legend_fontsize - 0.5), legend_ncol_max=ctx.legend_ncol_max, figure_scale=max(0.88, float(ctx.figure_scale) * 0.88))
+            bar_path = chart_bar_horizontal_stacked(labels, series, "Résultats des contrôles par type d'usager", axis_label, ctx.tmp_dir, "bar_resultats_par_type_usager_global.png", legend_fontsize=max(6.5, ctx.legend_fontsize - 0.5), legend_ncol_max=ctx.legend_ncol_max, figure_scale=max(0.88, float(ctx.figure_scale) * 0.88), min_segment_label_ratio=_stacked_min_label_ratio(ctx))
             ctx.builder.add_image(Path(bar_path), width_ratio=sec4_bar_w, spacer_after_mm=sec4_img_sp)
 
         total_global = float(
@@ -1066,20 +1143,37 @@ def render_sec42(ctx: PdfContext) -> None:
             + df_ru["Manquement"].sum()
             + (df_ru["Autre_resultat"].sum() if "Autre_resultat" in df_ru.columns else 0)
         ) or 1.0
-        tbl_res = [
-            [
-                "Type d'usager",
-                "Conforme",
-                "% conforme",
-                "Infraction",
-                "% infraction",
-                "Manquement",
-                "% manquement",
-                *(["En attente", "% en attente"] if has_autre else []),
-                "Total",
-                "% du total",
-            ]
+        ru_cfg = ctx.tables_layout.get("resultats_usagers") if isinstance(ctx.tables_layout, dict) else {}
+        if not isinstance(ru_cfg, dict):
+            ru_cfg = {}
+        first_col_ratio = float(ru_cfg.get("first_col_ratio", 0.26))
+        ru_wrap_max_lines = int(ru_cfg.get("wrap_max_lines", 3))
+        ru_header_fs = float(ru_cfg.get("header_font_size", 7.2))
+        hdr_aliases = ru_cfg.get("header_aliases") if isinstance(ru_cfg.get("header_aliases"), dict) else {}
+
+        raw_headers = [
+            "Type d'usager",
+            "Conforme",
+            "% conforme",
+            "Infraction",
+            "% infraction",
+            "Manquement",
+            "% manquement",
+            *(["En attente", "% en attente"] if has_autre else []),
+            "Total",
+            "% du total",
         ]
+        tbl_res = [[str(hdr_aliases.get(h, h)) for h in raw_headers]]
+
+        ratios = ru_cfg.get("col_widths_ratios")
+        if isinstance(ratios, list) and len(ratios) == len(tbl_res[0]):
+            col_widths = [ctx.avail_w * float(r) for r in ratios]
+        else:
+            first_col_w = ctx.avail_w * first_col_ratio
+            n_other_cols = len(tbl_res[0]) - 1
+            other_w = (ctx.avail_w - first_col_w) / float(max(1, n_other_cols))
+            col_widths = [first_col_w] + [other_w] * n_other_cols
+
         for _, row in df_ru.iterrows():
             c = int(row.get("Conforme", 0))
             i = int(row.get("Infraction", 0))
@@ -1099,7 +1193,7 @@ def render_sec42(ctx: PdfContext) -> None:
                 pc_a = ""
 
             row_cells = [
-                _truncate_with_dash(str(row.get("type_usager", "")), 34),
+                wrap_cell_for_col_width(str(row.get("type_usager", "")), col_widths[0], max_lines=ru_wrap_max_lines),
                 str(c),
                 pc_c,
                 str(i),
@@ -1112,12 +1206,8 @@ def render_sec42(ctx: PdfContext) -> None:
             row_cells.extend([str(t), _pct_table_cell(t, total_global)])
             tbl_res.append(row_cells)
 
-        first_col_w = ctx.avail_w * 0.20
-        n_other_cols = len(tbl_res[0]) - 1
-        other_w = (ctx.avail_w - first_col_w) / float(max(1, n_other_cols))
-        col_widths = [first_col_w] + [other_w] * n_other_cols
         if is_block_enabled(ctx.presentation_cfg, "sec4.show_resultats_par_type_usager_table", True):
-            ctx.builder.add_table(tbl_res, caption="Résultats des contrôles par type d'usager", col_widths=col_widths, col_aligns=["LEFT"] + ["RIGHT"] * (len(tbl_res[0]) - 1), keep_together=True, header_font_size=7.5, wide_headers=False, spacer_after_mm=sec4_tbl_sp)
+            ctx.builder.add_table(tbl_res, caption="Résultats des contrôles par type d'usager", col_widths=col_widths, col_aligns=["LEFT"] + ["RIGHT"] * (len(tbl_res[0]) - 1), keep_together=True, header_font_size=ru_header_fs, wide_headers=False, spacer_after_mm=sec4_tbl_sp)
 
 def _get_proc_summary(ctx: PdfContext):
     proc_precomputed = _load_csv_opt(ctx.out_dir, "procedures_global_par_type_usager.csv")
@@ -1139,8 +1229,8 @@ def render_sec43(ctx: PdfContext) -> None:
         if nb > 0:
             tbl.append([str(row["type_usager"]), str(nb)])
     if len(tbl) > 1:
-        ctx.builder.add_section("sec43", ctx.section_title.get("sec43", "3.3. Procédures d'enquête judiciaire (PEJ) par type d'usager"), level=2, toc_level=1)
-        ctx.builder.add_table(tbl, caption=pdf_metric_caption("PEJ par type d'usager", "proc"), col_widths=[ctx.avail_w * 0.62, ctx.avail_w * 0.38], col_aligns=["LEFT", "RIGHT"], keep_together=True, spacer_after_mm=1.0)
+        ctx.builder.add_section("sec43", ctx.section_title.get("sec43", "3.2. Procédures d'enquête judiciaire (PEJ) par type d'usager"), level=2, toc_level=1)
+        ctx.builder.add_table(tbl, caption=_table_caption_if_distinct(ctx, pdf_metric_caption("PEJ par type d'usager", "proc")), col_widths=[ctx.avail_w * 0.62, ctx.avail_w * 0.38], col_aligns=["LEFT", "RIGHT"], keep_together=True, spacer_after_mm=1.0)
 
 def render_sec44(ctx: PdfContext) -> None:
     if not is_section_enabled(ctx.presentation_cfg, "sec44", True) or not is_block_enabled(ctx.presentation_cfg, "sec4.show_table_pa_par_type_usager", True):
@@ -1154,8 +1244,8 @@ def render_sec44(ctx: PdfContext) -> None:
         if nb > 0:
             tbl.append([str(row["type_usager"]), str(nb)])
     if len(tbl) > 1:
-        ctx.builder.add_section("sec44", ctx.section_title.get("sec44", "3.4. Procédures administratives (PA) par type d'usager"), level=2, toc_level=1)
-        ctx.builder.add_table(tbl, caption=pdf_metric_caption("PA par type d'usager", "proc"), col_widths=[ctx.avail_w * 0.62, ctx.avail_w * 0.38], col_aligns=["LEFT", "RIGHT"], keep_together=True, spacer_after_mm=1.0)
+        ctx.builder.add_section("sec44", ctx.section_title.get("sec44", "3.3. Procédures administratives (PA) par type d'usager"), level=2, toc_level=1)
+        ctx.builder.add_table(tbl, caption=_table_caption_if_distinct(ctx, pdf_metric_caption("PA par type d'usager", "proc")), col_widths=[ctx.avail_w * 0.62, ctx.avail_w * 0.38], col_aligns=["LEFT", "RIGHT"], keep_together=True, spacer_after_mm=1.0)
 
 
 def render_sec5map(ctx: PdfContext) -> None:
@@ -1174,8 +1264,7 @@ def render_sec5map(ctx: PdfContext) -> None:
         is_reg = echelle_val == "region" or str(getattr(ctx, "dept_name_typo", "")).lower().startswith("région")
         loc_str = "la région" if is_reg else "le département"
         ctx.builder.append_pending_paragraph(
-            f"Répartition spatiale des contrôles et procédures sur {loc_str} "
-            "(générateur cartographique).",
+            f"Répartition spatiale des contrôles et procédures sur {loc_str}.",
         )
         ctx.builder.add_maps(
             ctx.global_map_paths,
@@ -1198,13 +1287,29 @@ def render_sec5map(ctx: PdfContext) -> None:
             f"<b>{cartes_dir.name}</b> ({cartes_dir}) pour les intégrer au bilan.</i>"
         )
 
+def _filter_sources_meta_for_period(sources_meta: list[dict[str, str]], date_deb, date_fin) -> list[dict[str, str]]:
+    """Conserve les fichiers sources sans année dans leur nom ou rattachés à la période du bilan."""
+    if not sources_meta or date_deb is None or date_fin is None:
+        return sources_meta
+    years_target = {str(y) for y in range(int(date_deb.year), int(date_fin.year) + 1)}
+    filtered = []
+    for src in sources_meta:
+        years_in_name = set(re.findall(r"(?<!\d)(20\d{2})(?!\d)", str(src.get("nom", ""))))
+        if not years_in_name or (years_in_name & years_target):
+            filtered.append(src)
+    return filtered or sources_meta
+
+
 def render_sec6(ctx: PdfContext) -> None:
     ctx.builder.add_section("sec6", ctx.section_title["sec6"])
     vent_mode = resolve_ventilation_mode_global(ctx.date_deb, ctx.date_fin)
-    if str(ctx.dept_name_typo).lower().startswith("région"):
-        perim_label = ctx.dept_name_typo
+    perim_formatted = format_perimetre_title_label(getattr(ctx, "echelle", "departement"), ctx.dept_name_typo)
+    if perim_formatted.startswith("Département "):
+        perim_label = "département " + perim_formatted[len("Département "):]
+    elif perim_formatted.startswith("Départements "):
+        perim_label = "départements " + perim_formatted[len("Départements "):]
     else:
-        perim_label = f"du département {ctx.dept_name_typo}"
+        perim_label = perim_formatted
 
     methodo = build_sec6_methodology_html(
         effective_cfg=ctx.presentation_cfg,
@@ -1242,16 +1347,20 @@ def render_sec6(ctx: PdfContext) -> None:
             col_aligns=["LEFT", "LEFT"],
         )
 
-    from core.common.chargeurs_donnees import get_source_files_metadata
-    sources_meta = get_source_files_metadata(_ROOT)
-    if sources_meta:
-        ctx.builder.add_paragraph("<br/><b>Traçabilité et empreinte des données sources</b>", style="Heading3")
-        headers = ["Fichier source", "Taille", "Dernière modification", "Signature"]
-        rows = [headers]
-        for src in sources_meta:
-            rows.append([src["nom"], src["taille"], src["date"], src["empreinte"]])
-        ctx.builder.add_table(
-            rows,
-            col_widths=[ctx.avail_w * 0.40, ctx.avail_w * 0.15, ctx.avail_w * 0.25, ctx.avail_w * 0.20],
-            col_aligns=["LEFT", "CENTER", "CENTER", "CENTER"],
-        )
+    show_trace = is_block_enabled(ctx.presentation_cfg, "sec6.show_sources_traceability", ctx.diffusion == "interne")
+    if show_trace:
+        from core.common.chargeurs_donnees import get_source_files_metadata
+        sources_meta = get_source_files_metadata(_ROOT)
+        if is_block_enabled(ctx.presentation_cfg, "sec6.sources_traceability_filter_year", True):
+            sources_meta = _filter_sources_meta_for_period(sources_meta, ctx.date_deb, ctx.date_fin)
+        if sources_meta:
+            ctx.builder.add_paragraph("<br/><b>Traçabilité et empreinte des données sources</b>", style="Heading3")
+            headers = ["Fichier source", "Taille", "Dernière modification", "Signature"]
+            rows = [headers]
+            for src in sources_meta:
+                rows.append([src["nom"], src["taille"], src["date"], src["empreinte"]])
+            ctx.builder.add_table(
+                rows,
+                col_widths=[ctx.avail_w * 0.40, ctx.avail_w * 0.15, ctx.avail_w * 0.25, ctx.avail_w * 0.20],
+                col_aligns=["LEFT", "CENTER", "CENTER", "CENTER"],
+            )

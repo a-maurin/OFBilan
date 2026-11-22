@@ -629,7 +629,7 @@ def _apply_restrict_geo_pnf(
     if not pa_filtered.empty and "DC_ID" in pa_filtered.columns:
         if dc_ids_pa:
             pa_filtered = pa_filtered[
-                pa_filtered["DC_ID"].dropna().astype(str).isin(dc_ids_pa)
+                pa_filtered["DC_ID"].fillna("").astype(str).str.strip().isin(dc_ids_pa)
             ].copy()
         else:
             pa_filtered = pa_filtered.iloc[0:0].copy()

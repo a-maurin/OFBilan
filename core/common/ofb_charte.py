@@ -297,8 +297,8 @@ def _register_fonts() -> str:
                 boldItalic="LiberationSans-BoldItalic",
             )
             return "LiberationSans"
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Repli sur exception (%s:%d) : %s", __name__, 300, exc)
 
     # 4. Fallback ultime : Helvetica (police de base ReportLab)
     return "Helvetica"

@@ -49,6 +49,7 @@ from core.chemins_projet import get_out_dir, get_cartes_dir, get_carto_temp_dir,
 from core.common.bilan_config import BilanConfig
 from core.common.chargeurs_donnees import (
     ensure_insee_from_communes_shp,
+    get_communes_centroids_dicts,
     load_communes_noms,
     load_natinf_ref,
     load_pa,
@@ -421,28 +422,26 @@ def _run_global_profile_via_yaml(
                 agg_kwargs["gdf_faits"] = gdf_faits
             run_aggregations(**agg_kwargs)
 
-        if echelle_norm == "pnf":
-            point_f, pej_f, pa_f, pve_f = _apply_restrict_geo_pnf(point, pej, pa, pve, root, spatial_log)
-            _run_agg_for_context(point_f, pej_f, pa_f, pve_f, out_dir)
+        restrict_geo_val = str(profile.get("restrict_geo") or "").strip().lower()
+        is_pnf_geo = echelle_norm == "pnf" or restrict_geo_val == "pnf"
+        if is_pnf_geo:
+            point, pej, pa, pve = _apply_restrict_geo_pnf(point, pej, pa, pve, root, spatial_log)
+            _run_agg_for_context(point, pej, pa, pve, out_dir)
 
             def _filter_by_dept(df, d):
-                if df.empty: return df
+                if df.empty:
+                    return df
                 insee_s = _coalesced_insee_for_pnf_mask(df)
                 return df[insee_s.notna() & insee_s.astype(str).str.startswith(d)].copy()
 
-            out_dir_21 = out_dir / "21"
-            out_dir_21.mkdir(exist_ok=True, parents=True)
-            _run_agg_for_context(
-                _filter_by_dept(point_f, "21"), _filter_by_dept(pej_f, "21"),
-                _filter_by_dept(pa_f, "21"), _filter_by_dept(pve_f, "21"), out_dir_21
-            )
-
-            out_dir_52 = out_dir / "52"
-            out_dir_52.mkdir(exist_ok=True, parents=True)
-            _run_agg_for_context(
-                _filter_by_dept(point_f, "52"), _filter_by_dept(pej_f, "52"),
-                _filter_by_dept(pa_f, "52"), _filter_by_dept(pve_f, "52"), out_dir_52
-            )
+            from core.common.utilitaires_metier import get_pnf_departements
+            for d_pnf in get_pnf_departements(profile):
+                out_dir_d = out_dir / d_pnf
+                out_dir_d.mkdir(exist_ok=True, parents=True)
+                _run_agg_for_context(
+                    _filter_by_dept(point, d_pnf), _filter_by_dept(pej, d_pnf),
+                    _filter_by_dept(pa, d_pnf), _filter_by_dept(pve, d_pnf), out_dir_d
+                )
         else:
             _run_agg_for_context(point, pej, pa, pve, out_dir)
 
@@ -454,8 +453,15 @@ def _run_global_profile_via_yaml(
         prefix = f"{profile.get('id', 'global')}_{code_norm}"
         carto_dir = get_carto_temp_dir()
         carto_dir.mkdir(parents=True, exist_ok=True)
-        
+
+        def _write_empty_point_gpkg(path_out: Path, cols: list[str], crs: str = "EPSG:4326") -> None:
+            empty_data = {c: pd.Series(dtype="object") for c in cols}
+            empty_gdf = gpd.GeoDataFrame(empty_data, geometry=gpd.GeoSeries([], crs=crs), crs=crs)
+            empty_gdf.to_file(path_out, driver="GPKG")
+
         # 1. GPKG pour point_ctrl
+        gpkg_path_pts = carto_dir / f"controles_{prefix}_export_automatique.gpkg"
+        pts_exported = False
         if not point.empty:
             df_pts = point.copy()
             if hasattr(df_pts, "geometry") and df_pts.geometry is not None and not df_pts.geometry.isna().all():
@@ -463,8 +469,8 @@ def _run_global_profile_via_yaml(
                     df_pts_wgs84 = df_pts.to_crs("EPSG:4326") if (hasattr(df_pts, "crs") and df_pts.crs and df_pts.crs.to_epsg() != 4326) else df_pts
                     df_pts["_lon"] = df_pts_wgs84.geometry.x
                     df_pts["_lat"] = df_pts_wgs84.geometry.y
-                except Exception:
-                    pass
+                except Exception as exc:
+                    gpkg_logger.warning("Repli sur exception (%s:%d) : %s", __name__, 466, exc)
 
             if "_lon" not in df_pts.columns or df_pts["_lon"].isna().all():
                 lon_col = next((c for c in ("x", "x_wgs84", "longitude", "lon") if c in df_pts.columns), None)
@@ -504,39 +510,142 @@ def _run_global_profile_via_yaml(
                     if "type_usager" not in gdf_pts.columns:
                         alt_col = next((c for c in ["usager", "type_usager_cible", "types_usager_cible", "cat_usager"] if c in gdf_pts.columns), None)
                         gdf_pts["type_usager"] = gdf_pts[alt_col] if alt_col else "Autre"
-                    gpkg_path_pts = carto_dir / f"controles_{prefix}_export_automatique.gpkg"
+                    from core.common.utilitaires_metier import serie_type_usager
+                    gdf_pts["type_usager"] = serie_type_usager(gdf_pts, "point_ctrl", "type_usager")
                     gdf_pts = _sanitize_gdf_for_gpkg(gdf_pts)
                     gdf_pts.to_file(gpkg_path_pts, driver="GPKG")
+                    pts_exported = True
                     gpkg_logger.info(f"Couche géographique Contrôles générée pour QGIS : {gpkg_path_pts} ({mask_geo.sum()} points)")
-        
+        if is_pnf_geo and not pts_exported:
+            _write_empty_point_gpkg(gpkg_path_pts, ["num_depart", "date_ctrl", "resultat", "domaine", "type_usager"])
+
         # 2. GPKG pour PVe
+        gpkg_path_pve = carto_dir / f"pve_{prefix}_export_automatique.gpkg"
+        pve_exported = False
         if not pve.empty:
             df_geo = pve.copy()
             if "inf_gps_long" in df_geo.columns and "inf_gps_lat" in df_geo.columns:
                 df_geo["_lon"] = pd.to_numeric(df_geo["inf_gps_long"], errors="coerce")
                 df_geo["_lat"] = pd.to_numeric(df_geo["inf_gps_lat"], errors="coerce")
-                
-                missing = df_geo["_lon"].isna() | df_geo["_lat"].isna() | (df_geo["_lon"] == 0) | (df_geo["_lat"] == 0)
-                if missing.any():
+            else:
+                df_geo["_lon"] = pd.NA
+                df_geo["_lat"] = pd.NA
+
+            missing = df_geo["_lon"].isna() | df_geo["_lat"].isna() | (df_geo["_lon"] == 0) | (df_geo["_lat"] == 0)
+            if missing.any():
+                try:
+                    dict_x, dict_y = get_communes_centroids_dicts(root)
+                    insee_pve = coalesced_insee_series(df_geo)
+                    if insee_pve.isna().all() and "INF-INSEE" in df_geo.columns:
+                        insee_pve = df_geo["INF-INSEE"]
+                    df_geo["insee_str"] = insee_pve.astype(str).str.strip().str.replace(r"\.0$", "", regex=True).str.zfill(5)
+                    df_geo.loc[missing, "_lon"] = df_geo.loc[missing, "insee_str"].map(dict_x)
+                    df_geo.loc[missing, "_lat"] = df_geo.loc[missing, "insee_str"].map(dict_y)
+                except Exception as e_geom:
+                    gpkg_logger.warning(f"Impossible de centrer les PVe orphelins : {e_geom}")
+
+            df_geo["_lon"] = pd.to_numeric(df_geo["_lon"], errors="coerce")
+            df_geo["_lat"] = pd.to_numeric(df_geo["_lat"], errors="coerce")
+            mask_geo = df_geo["_lon"].notna() & df_geo["_lat"].notna() & (df_geo["_lon"] != 0) & (df_geo["_lat"] != 0)
+            if mask_geo.any():
+                gdf = gpd.GeoDataFrame(
+                    df_geo[mask_geo],
+                    geometry=gpd.points_from_xy(df_geo.loc[mask_geo, "_lon"], df_geo.loc[mask_geo, "_lat"]),
+                    crs="EPSG:4326"
+                )
+                gdf = _sanitize_gdf_for_gpkg(gdf)
+                gdf.to_file(gpkg_path_pve, driver="GPKG")
+                pve_exported = True
+                gpkg_logger.info(f"Couche géographique PVe générée pour QGIS : {gpkg_path_pve} ({mask_geo.sum()} points)")
+        if is_pnf_geo and not pve_exported:
+            _write_empty_point_gpkg(gpkg_path_pve, ["INF-DEPART", "INF-DATE-MIF", "INF-NATINF"])
+
+        # 3. GPKG pour PEJ
+        gpkg_path_pej = carto_dir / f"pej_{prefix}_export_automatique.gpkg"
+        pej_exported = False
+        if not pej.empty:
+            df_pej_geo = pej.copy()
+            lon_pej = next((c for c in ("x_faits", "x_infrac", "x", "longitude", "lon") if c in df_pej_geo.columns), None)
+            lat_pej = next((c for c in ("y_faits", "y_infrac", "y", "latitude", "lat") if c in df_pej_geo.columns), None)
+            df_pej_geo["_lon"] = pd.to_numeric(df_pej_geo[lon_pej], errors="coerce") if lon_pej else pd.Series(dtype="float64", index=df_pej_geo.index)
+            df_pej_geo["_lat"] = pd.to_numeric(df_pej_geo[lat_pej], errors="coerce") if lat_pej else pd.Series(dtype="float64", index=df_pej_geo.index)
+            missing_pej = df_pej_geo["_lon"].isna() | df_pej_geo["_lat"].isna() | (df_pej_geo["_lon"] == 0) | (df_pej_geo["_lat"] == 0)
+            if missing_pej.any():
+                try:
+                    dict_x, dict_y = get_communes_centroids_dicts(root)
+                    insee_pej = coalesced_insee_series(df_pej_geo)
+                    df_pej_geo["insee_str"] = insee_pej.astype(str).str.strip().str.replace(r"\.0$", "", regex=True).str.zfill(5)
+                    df_pej_geo.loc[missing_pej, "_lon"] = df_pej_geo.loc[missing_pej, "insee_str"].map(dict_x)
+                    df_pej_geo.loc[missing_pej, "_lat"] = df_pej_geo.loc[missing_pej, "insee_str"].map(dict_y)
+                except Exception as e_geom:
+                    gpkg_logger.warning(f"Impossible de centrer les PEJ orphelins : {e_geom}")
+            df_pej_geo["_lon"] = pd.to_numeric(df_pej_geo["_lon"], errors="coerce")
+            df_pej_geo["_lat"] = pd.to_numeric(df_pej_geo["_lat"], errors="coerce")
+            mask_pej_geo = df_pej_geo["_lon"].notna() & df_pej_geo["_lat"].notna() & (df_pej_geo["_lon"] != 0) & (df_pej_geo["_lat"] != 0)
+            if mask_pej_geo.any():
+                crs_pej = "EPSG:2154" if float(df_pej_geo.loc[mask_pej_geo, "_lon"].abs().max()) > 1000 else "EPSG:4326"
+                gdf_pej = gpd.GeoDataFrame(
+                    df_pej_geo[mask_pej_geo],
+                    geometry=gpd.points_from_xy(df_pej_geo.loc[mask_pej_geo, "_lon"], df_pej_geo.loc[mask_pej_geo, "_lat"]),
+                    crs=crs_pej,
+                )
+                if gdf_pej.crs.to_epsg() != 2154:
+                    gdf_pej = gdf_pej.to_crs("EPSG:2154")
+                gdf_pej = _sanitize_gdf_for_gpkg(gdf_pej)
+                gdf_pej.to_file(gpkg_path_pej, driver="GPKG")
+                pej_exported = True
+                gpkg_logger.info(f"Couche géographique PEJ générée pour QGIS : {gpkg_path_pej} ({mask_pej_geo.sum()} points)")
+        if is_pnf_geo and not pej_exported:
+            _write_empty_point_gpkg(gpkg_path_pej, ["entite", "natinf", "date_saisine"], crs="EPSG:2154")
+
+        # 4. GPKG pour PA (points de contrôle induisant une PA sur le périmètre filtré)
+        gpkg_path_pa = carto_dir / f"pa_{prefix}_export_automatique.gpkg"
+        pa_exported = False
+        if not point.empty:
+            from core.common.utilitaires_metier import filter_points_induisant_pa
+            pt_pa = filter_points_induisant_pa(point)
+            if not pt_pa.empty:
+                df_pa_geo = pt_pa.copy()
+                if hasattr(df_pa_geo, "geometry") and df_pa_geo.geometry is not None and not df_pa_geo.geometry.isna().all():
+                    try:
+                        df_pa_wgs = df_pa_geo.to_crs("EPSG:4326") if (hasattr(df_pa_geo, "crs") and df_pa_geo.crs and df_pa_geo.crs.to_epsg() != 4326) else df_pa_geo
+                        df_pa_geo["_lon"] = df_pa_wgs.geometry.x
+                        df_pa_geo["_lat"] = df_pa_wgs.geometry.y
+                    except Exception:
+                        pass
+                if "_lon" not in df_pa_geo.columns or df_pa_geo["_lon"].isna().all():
+                    lon_pa = next((c for c in ("x", "x_wgs84", "longitude", "lon", "x_lambert93") if c in df_pa_geo.columns), None)
+                    lat_pa = next((c for c in ("y", "y_wgs84", "latitude", "lat", "y_lambert93") if c in df_pa_geo.columns), None)
+                    df_pa_geo["_lon"] = pd.to_numeric(df_pa_geo[lon_pa], errors="coerce") if lon_pa else pd.Series(dtype="float64", index=df_pa_geo.index)
+                    df_pa_geo["_lat"] = pd.to_numeric(df_pa_geo[lat_pa], errors="coerce") if lat_pa else pd.Series(dtype="float64", index=df_pa_geo.index)
+                missing_pa = df_pa_geo["_lon"].isna() | df_pa_geo["_lat"].isna() | (df_pa_geo["_lon"] == 0) | (df_pa_geo["_lat"] == 0)
+                if missing_pa.any():
                     try:
                         dict_x, dict_y = get_communes_centroids_dicts(root)
-                        df_geo["insee_str"] = df_geo.get("INF-INSEE", pd.Series(dtype=str)).astype(str).str.zfill(5)
-                        df_geo.loc[missing, "_lon"] = df_geo.loc[missing, "insee_str"].map(dict_x)
-                        df_geo.loc[missing, "_lat"] = df_geo.loc[missing, "insee_str"].map(dict_y)
+                        insee_pa = coalesced_insee_series(df_pa_geo)
+                        df_pa_geo["insee_str"] = insee_pa.astype(str).str.strip().str.replace(r"\.0$", "", regex=True).str.zfill(5)
+                        df_pa_geo.loc[missing_pa, "_lon"] = df_pa_geo.loc[missing_pa, "insee_str"].map(dict_x)
+                        df_pa_geo.loc[missing_pa, "_lat"] = df_pa_geo.loc[missing_pa, "insee_str"].map(dict_y)
                     except Exception as e_geom:
-                        gpkg_logger.warning(f"Impossible de centrer les PVe orphelins : {e_geom}")
-                
-                mask_geo = df_geo["_lon"].notna() & df_geo["_lat"].notna() & (df_geo["_lon"] != 0) & (df_geo["_lat"] != 0)
-                if mask_geo.any():
-                    gdf = gpd.GeoDataFrame(
-                        df_geo[mask_geo],
-                        geometry=gpd.points_from_xy(df_geo.loc[mask_geo, "_lon"], df_geo.loc[mask_geo, "_lat"]),
-                        crs="EPSG:4326"
+                        gpkg_logger.warning(f"Impossible de centrer les PA orphelines : {e_geom}")
+                df_pa_geo["_lon"] = pd.to_numeric(df_pa_geo["_lon"], errors="coerce")
+                df_pa_geo["_lat"] = pd.to_numeric(df_pa_geo["_lat"], errors="coerce")
+                mask_pa_geo = df_pa_geo["_lon"].notna() & df_pa_geo["_lat"].notna() & (df_pa_geo["_lon"] != 0) & (df_pa_geo["_lat"] != 0)
+                if mask_pa_geo.any():
+                    crs_pa = "EPSG:2154" if float(df_pa_geo.loc[mask_pa_geo, "_lon"].abs().max()) > 1000 else "EPSG:4326"
+                    gdf_pa = gpd.GeoDataFrame(
+                        df_pa_geo[mask_pa_geo],
+                        geometry=gpd.points_from_xy(df_pa_geo.loc[mask_pa_geo, "_lon"], df_pa_geo.loc[mask_pa_geo, "_lat"]),
+                        crs=crs_pa,
                     )
-                    gdf = _sanitize_gdf_for_gpkg(gdf)
-                    gpkg_path = carto_dir / f"pve_{prefix}_export_automatique.gpkg"
-                    gdf.to_file(gpkg_path, driver="GPKG")
-                    gpkg_logger.info(f"Couche géographique PVe générée pour QGIS : {gpkg_path} ({mask_geo.sum()} points)")
+                    if gdf_pa.crs.to_epsg() != 2154:
+                        gdf_pa = gdf_pa.to_crs("EPSG:2154")
+                    gdf_pa = _sanitize_gdf_for_gpkg(gdf_pa)
+                    gdf_pa.to_file(gpkg_path_pa, driver="GPKG")
+                    pa_exported = True
+                    gpkg_logger.info(f"Couche géographique PA générée pour QGIS : {gpkg_path_pa} ({mask_pa_geo.sum()} points)")
+        if is_pnf_geo and not pa_exported:
+            _write_empty_point_gpkg(gpkg_path_pa, ["num_depart", "date_ctrl", "resultat", "code_pa"], crs="EPSG:2154")
     except Exception as e:
         logging.getLogger(__name__).warning(f"Impossible d'exporter les couches QGIS (global) : {e}")
 

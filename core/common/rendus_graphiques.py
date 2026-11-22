@@ -174,6 +174,28 @@ def _tight_with_legend_space(
         fig.tight_layout(rect=(left, bottom, right, top))
 
 
+def _effective_export_dpi(fig, requested_dpi: int) -> int:
+    """Borne la résolution d'export selon cartographie.max_image_pixels pour éviter toute explosion mémoire."""
+    try:
+        from core.common.pdf_presentation_config import resolve_max_image_pixels
+        max_pixels = resolve_max_image_pixels()
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).debug("Lecture max_image_pixels ignorée : %s", exc)
+        max_pixels = 25_000_000
+    try:
+        w_in, h_in = fig.get_size_inches()
+        est_pixels = max(1.0, float(w_in) * float(h_in)) * float(requested_dpi) * float(requested_dpi)
+        if est_pixels > max_pixels:
+            import math
+            scale = math.sqrt(max_pixels / est_pixels)
+            return max(72, int(requested_dpi * scale))
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).debug("Calcul DPI borné ignoré : %s", exc)
+    return requested_dpi
+
+
 def save_chart(
     fig,
     tmp_dir: Path,
@@ -185,7 +207,8 @@ def save_chart(
 ) -> str:
     """Exporte la figure matplotlib au format PNG sur le disque temporaire."""
     path = str(tmp_dir / name)
-    save_kw = {"dpi": dpi, "facecolor": "white"}
+    bounded_dpi = _effective_export_dpi(fig, dpi)
+    save_kw = {"dpi": bounded_dpi, "facecolor": "white"}
     if tight:
         save_kw["bbox_inches"] = "tight"
         save_kw["pad_inches"] = pad_inches
@@ -280,8 +303,25 @@ def chart_pie(
     donut: bool = True,
     group_below_pct: float = 1.0,
     other_label: str = "Autres domaines",
+    legend_position: str = "bottom",
 ) -> str:
-    """Génère un graphique camembert (ou anneau/donut) avec légende inférieure."""
+    """Génère un graphique camembert (ou anneau/donut) avec légende inférieure ou latérale."""
+    if str(legend_position or "bottom").strip().lower() == "right":
+        leg_fs = CHART_LEGEND_FONT_SIZE_REF if legend_fontsize is None else float(legend_fontsize)
+        return chart_pie_legend_right(
+            data,
+            title,
+            tmp_dir,
+            name,
+            figure_scale=figure_scale,
+            legend_percent_only=legend_percent_only,
+            legend_fontsize=leg_fs,
+            apply_mpl=apply_mpl,
+            palette=palette,
+            donut=donut,
+            group_below_pct=group_below_pct,
+            other_label=other_label,
+        )
     if apply_mpl:
         apply_mpl_style()
     effective_other = other_label
@@ -302,17 +342,17 @@ def chart_pie(
     if total:
         pcts = int_percents_largest_remainder([int(v) for v in values])
         if legend_percent_only:
-            legend_labels = [f"{lb} : {pcts[i]} %" for i, lb in enumerate(labels)]
+            legend_labels = [f"{lb} : {pcts[i]}\u00a0%" for i, lb in enumerate(labels)]
         else:
             legend_labels = [
-                f"{lb} : {v} ({pcts[i]} %)"
+                f"{lb} : {v} ({pcts[i]}\u00a0%)"
                 for i, (lb, v) in enumerate(zip(labels, values))
             ]
     else:
         legend_labels = (
-            [f"{lb} : 0 %" for lb in labels]
+            [f"{lb} : 0\u00a0%" for lb in labels]
             if legend_percent_only
-            else [f"{lb} : {v} (0 %)" for lb, v in zip(labels, values)]
+            else [f"{lb} : {v} (0\u00a0%)" for lb, v in zip(labels, values)]
         )
     if legend_ncol is not None:
         ncol = max(1, int(legend_ncol))
@@ -326,8 +366,8 @@ def chart_pie(
         
     leg_fs = CHART_LEGEND_FONT_SIZE_REF if legend_fontsize is None else float(legend_fontsize)
     # Wrap proportionnel au nombre de colonnes (environ 100 caractères de base pour toute la largeur de 7.2 pouces)
-    wrap_width = max(20, int(90 / ncol))
-    legend_labels_wrapped = [textwrap.fill(lbl, width=wrap_width, break_long_words=False) for lbl in legend_labels]
+    wrap_width = max(24, int(96 / ncol))
+    legend_labels_wrapped = [textwrap.fill(lbl, width=wrap_width, break_long_words=False, break_on_hyphens=False) for lbl in legend_labels]
     
     # Gabarit robuste : zone camembert fixe et zone légende variable.
     # On calcule le nombre de lignes réelles occupées par la légende (matplotlib dispose par ligne).
@@ -420,51 +460,51 @@ def chart_pie_legend_right(
         pcts = int_percents_largest_remainder([int(v) for v in values])
         if legend_percent_only:
             legend_labels = [
-                f"{textwrap.fill(lb, width=60, break_long_words=False, break_on_hyphens=False)}\n$\\mathbf{{{pcts[i]}\\ \\%}}$"
+                f"{textwrap.fill(lb, width=38, break_long_words=False, break_on_hyphens=False)} : {pcts[i]}\u00a0%"
                 for i, lb in enumerate(labels)
             ]
         else:
             legend_labels = [
-                f"{textwrap.fill(lb, width=60, break_long_words=False, break_on_hyphens=False)}\n{v} ($\\mathbf{{{pcts[i]}\\ \\%}}$)"
+                f"{textwrap.fill(lb, width=38, break_long_words=False, break_on_hyphens=False)} : {v} ({pcts[i]}\u00a0%)"
                 for i, (lb, v) in enumerate(zip(labels, values))
             ]
     else:
         legend_labels = (
             [
-                f"{textwrap.fill(lb, width=60, break_long_words=False, break_on_hyphens=False)}\n$\\mathbf{{0\\ \\%}}$"
+                f"{textwrap.fill(lb, width=38, break_long_words=False, break_on_hyphens=False)} : 0\u00a0%"
                 for lb in labels
             ]
             if legend_percent_only
             else [
-                f"{textwrap.fill(lb, width=60, break_long_words=False, break_on_hyphens=False)}\n0 ($\\mathbf{{0\\ \\%}}$)"
+                f"{textwrap.fill(lb, width=38, break_long_words=False, break_on_hyphens=False)} : 0 (0\u00a0%)"
                 for lb in labels
             ]
         )
-    fig_w = 4.4 * figure_scale
-    fig_h = 3.0 * figure_scale
+    fig_w = 5.8 * figure_scale
+    fig_h = max(2.6, 0.34 * len(labels) + 1.2) * figure_scale
     fig, (ax_pie, ax_leg) = plt.subplots(
         1,
         2,
         figsize=(fig_w, fig_h),
-        gridspec_kw={"width_ratios": [1.7, 1.1], "wspace": 0.02},
+        gridspec_kw={"width_ratios": [1.1, 1.5], "wspace": 0.04},
     )
     if donut:
-        wedges, _ = ax_pie.pie(values, startangle=90, counterclock=False, colors=colors_pie, radius=2.1, wedgeprops=dict(width=0.85, edgecolor="white"))
+        wedges, _ = ax_pie.pie(values, startangle=90, counterclock=False, colors=colors_pie, radius=2.0, wedgeprops=dict(width=0.82, edgecolor="white"))
     else:
-        wedges, _ = ax_pie.pie(values, startangle=90, counterclock=False, colors=colors_pie, radius=2.1)
+        wedges, _ = ax_pie.pie(values, startangle=90, counterclock=False, colors=colors_pie, radius=2.0)
     ax_pie.set_aspect("equal")
-    ax_pie.set_xlim(-2.2, 2.2)
-    ax_pie.set_ylim(-2.2, 2.2)
+    ax_pie.set_xlim(-2.15, 2.15)
+    ax_pie.set_ylim(-2.15, 2.15)
     ax_pie.axis("off")
     if str(title).strip():
-        title_wrapped = textwrap.fill(str(title).strip(), width=45)
+        title_wrapped = textwrap.fill(str(title).strip(), width=58)
         fig.suptitle(
             title_wrapped,
-            x=0.02,
+            x=0.5,
             y=0.97,
-            ha="left",
+            ha="center",
             va="top",
-            fontsize=CHART_TITLE_FONT_SIZE_REF - 1,
+            fontsize=CHART_TITLE_FONT_SIZE_REF - 0.5,
             fontweight="bold",
             color=COLOR_PRIMARY,
         )
@@ -473,14 +513,14 @@ def chart_pie_legend_right(
         wedges,
         legend_labels,
         loc="center left",
-        bbox_to_anchor=(0.10, 0.5),
+        bbox_to_anchor=(0.0, 0.5),
         fontsize=legend_fontsize,
         frameon=False,
         handlelength=1.0,
-        handletextpad=0.45,
-        labelspacing=0.55,
+        handletextpad=0.5,
+        labelspacing=0.65,
     )
-    fig.subplots_adjust(left=0.01, right=0.99, top=0.98 if not str(title).strip() else 0.76, bottom=0.02)
+    fig.subplots_adjust(left=0.02, right=0.98, top=0.98 if not str(title).strip() else 0.80, bottom=0.04)
     return save_chart(fig, tmp_dir, name, dpi=DEFAULT_RASTER_EXPORT_DPI, tight=True)
 
 
@@ -577,6 +617,7 @@ def chart_bar_stacked(
     legend_fontsize: float = 8.0,
     legend_ncol_max: int = 4,
     figure_scale: float = 1.0,
+    min_segment_label_ratio: float = 0.045,
 ) -> str:
     """Génère un graphique à barres verticales empilées."""
     apply_mpl_style()
@@ -591,6 +632,10 @@ def chart_bar_stacked(
     keywords_inf = _KEYWORDS_INFRACTION
     # Harmonisation demandée : largeur de colonnes réduite de moitié.
     bar_w = 0.17 if len(group_labels) == 1 else 0.275
+    col_totals = np.zeros(len(group_labels), dtype=float)
+    for vals in series.values():
+        col_totals += np.array(vals, dtype=float)
+    max_stack_total = max(float(np.max(col_totals)) if len(col_totals) > 0 else 1.0, 1.0)
     for i, (label, vals) in enumerate(series.items()):
         vals_arr = np.array(vals, dtype=float)
         lbl = str(label).lower()
@@ -602,7 +647,7 @@ def chart_bar_stacked(
             color = CHART_BAR_GROUPED_COLORS[i % len(CHART_BAR_GROUPED_COLORS)]
         bars = ax.bar(x, vals_arr, bar_w, label=label, bottom=bottom, color=color)
         for bar, val in zip(bars, vals_arr):
-            if val > 0:
+            if val > 0 and (float(val) / max_stack_total) >= float(min_segment_label_ratio):
                 ax.text(
                     bar.get_x() + bar.get_width() / 2,
                     bar.get_y() + bar.get_height() / 2,
@@ -705,6 +750,7 @@ def chart_bar_horizontal_stacked(
     apply_mpl: bool = True,
     grouped_colors: list[str] | None = None,
     title_color: str | None = None,
+    min_segment_label_ratio: float = 0.045,
 ) -> str:
     """Génère un graphique à barres horizontales empilées pour visualiser la répartition par catégorie/usager."""
     if apply_mpl:
@@ -756,6 +802,7 @@ def chart_bar_horizontal_stacked(
     if mat.ndim == 1:
         mat = mat.reshape(n, 1)
     row_totals = np.maximum(np.sum(mat, axis=1), 1.0)
+    max_x_total = max(float(np.max(row_totals)) if len(row_totals) > 0 else 1.0, 1.0)
 
     left = np.zeros(n)
     for i, (label, vals) in enumerate(series_items):
@@ -770,8 +817,8 @@ def chart_bar_horizontal_stacked(
         else:
             color = bar_palette[i % len(bar_palette)]
         bars = ax.barh(y, vals_arr, height, left=left, label=label, color=color)
-        for bar, val, rt in zip(bars, vals_arr, row_totals):
-            if val > 0 and bar.get_width() >= max(3.5, 0.042 * float(rt)):
+        for bar, val in zip(bars, vals_arr):
+            if val > 0 and (float(bar.get_width()) / max_x_total) >= float(min_segment_label_ratio):
                 ax.text(
                     bar.get_x() + bar.get_width() / 2,
                     bar.get_y() + bar.get_height() / 2,
