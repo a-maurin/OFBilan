@@ -339,7 +339,7 @@ DEFAULT_PROFILES: Dict[str, ProfileConfig] = {
             ),
             'pve_infrac_FAITS': LayerSymbologyConfig(
                 layer_name='pve_infrac_FAITS',
-                legend_label="Procès-Verbaux Électroniques (PVe)",
+                legend_label="Procès-verbaux électroniques (PVe)",
                 filter_type='pve',
                 geometry_mode='polygon_fill',
                 renderer_type='graduated',

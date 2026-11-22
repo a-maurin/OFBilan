@@ -25,7 +25,7 @@
 schema_version: 2
 id: pnf_v2
 label: "Parc national de forêts v2"
-title_label: "Parc National de Forêts"
+title_label: "Parc national de forêts"
 masquer_explorateur: true
 pipeline: global
 presentation_scope: global

@@ -105,3 +105,54 @@ def test_dynamic_note_and_vignette_ratio(tmp_path: Path):
         w, h = im.size
         # Ratio carré 1:1 parfait
         assert w == h
+
+
+def test_select_controles_gpkg_prioritizes_profile_and_territory(tmp_path: Path):
+    import os
+    from core.engine.sections_region import _select_controles_gpkg
+
+    cache_dir = tmp_path / "cache"
+    out_dir = tmp_path / "bilan_pnf_21_52"
+    cache_dir.mkdir()
+    out_dir.mkdir()
+
+    f_global_21 = cache_dir / "controles_global_21_export_automatique.gpkg"
+    f_pnf_21_52 = cache_dir / "controles_pnf_21_52_export_automatique.gpkg"
+    f_tub_r27 = cache_dir / "controles_tub_r27_export_automatique.gpkg"
+    f_global_r27 = cache_dir / "controles_global_r27_export_automatique.gpkg"
+    for idx, fpath in enumerate((f_pnf_21_52, f_tub_r27, f_global_r27, f_global_21)):
+        fpath.write_bytes(b"")
+        # f_global_21 est volontairement le plus récent pour tester la priorité profil/territoire
+        os.utime(fpath, (1700000000 + idx * 100, 1700000000 + idx * 100))
+
+    candidates = [f_global_21, f_tub_r27, f_pnf_21_52, f_global_r27]
+
+    # 1. Carte globale PNF 21_52 : doit choisir le GPKG PNF 21_52 et non global_21
+    selected_pnf = _select_controles_gpkg(
+        candidates,
+        dept_code="21, 52",
+        out_dir=out_dir,
+        profile_id="pnf_v2",
+        is_pnf=True,
+    )
+    assert selected_pnf == f_pnf_21_52
+
+    # 2. Fiche départementale 21 en contexte PNF : doit privilégier le GPKG PNF
+    selected_pnf_21 = _select_controles_gpkg(
+        candidates,
+        dept_code="21",
+        out_dir=out_dir,
+        profile_id="pnf_v2",
+        is_pnf=True,
+    )
+    assert selected_pnf_21 == f_pnf_21_52
+
+    # 3. Bilan régional R27 global : doit privilégier global_r27 sur tub_r27 et global_21
+    selected_r27 = _select_controles_gpkg(
+        candidates,
+        dept_code="r27",
+        out_dir=tmp_path / "bilan_srp_r27",
+        profile_id="global",
+        is_pnf=False,
+    )
+    assert selected_r27 == f_global_r27

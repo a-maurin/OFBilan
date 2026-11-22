@@ -28,7 +28,7 @@ def _extract_legend_info(layer, lcfg):
 
     title = lcfg.legend_label or lcfg.layer_name
     if is_coeur and (not title or title == "coeur_parc"):
-        title = "Cœur de Parc National"
+        title = "Cœur de parc national"
     items = []
 
     renderer = layer.renderer()

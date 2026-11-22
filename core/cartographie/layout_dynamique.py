@@ -119,6 +119,7 @@ def build_dynamic_layout(prof, proj: QgsProject, title_text: str) -> QgsPrintLay
     scalebar.setId("echelle")
     scalebar.setLinkedMap(map_item)
     scalebar.setUnits(QgsUnitTypes.DistanceKilometers)
+    scalebar.setUnitLabel("km")
     scalebar.setNumberOfSegmentsLeft(0)
     try:
         from qgis.core import QgsScaleBarSettings

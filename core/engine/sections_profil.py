@@ -348,12 +348,20 @@ def render_sec21(ctx: PdfContext) -> None:
         ctx.builder.add_paragraph("Aucun indicateur disponible sur la période.")
 
 
+def _section_levels_from_title(title: str, default_level: int = 2, default_toc_level: int = 1) -> tuple[int, int]:
+    """Promeut une section en niveau 1 si son titre numéroté correspond à un chapitre principal (ex. '2. ...')."""
+    if re.match(r"^\d+\.\s", str(title or "").strip()):
+        return 1, 0
+    return default_level, default_toc_level
+
+
 def render_sec22(ctx: PdfContext) -> None:
+    lvl, toc_lvl = _section_levels_from_title(ctx.section_title["sec22"])
     ctx.builder.add_section(
         "sec22",
         ctx.section_title["sec22"],
-        level=2,
-        toc_level=1,
+        level=lvl,
+        toc_level=toc_lvl,
     )
     pej_dom= _load_csv_opt(ctx.out_dir, "pej_global_par_domaine.csv")
     df_dom = pd.DataFrame()
@@ -419,11 +427,12 @@ def render_sec22(ctx: PdfContext) -> None:
         ctx.builder.add_paragraph("Aucune donnée domaine disponible.")
 
 def render_sec22theme(ctx: PdfContext) -> None:
+    lvl, toc_lvl = _section_levels_from_title(ctx.section_title["sec22theme"])
     ctx.builder.add_section(
         "sec22theme",
         ctx.section_title["sec22theme"],
-        level=2,
-        toc_level=1,
+        level=lvl,
+        toc_level=toc_lvl,
     )
     agg_theme_display = rollup_small_categories(
         ctx.agg_theme,
@@ -461,11 +470,12 @@ def render_sec22theme(ctx: PdfContext) -> None:
         ctx.builder.add_paragraph("Aucune donnée thème disponible.")
 
 def render_sec22res(ctx: PdfContext) -> None:
+    lvl, toc_lvl = _section_levels_from_title(ctx.section_title["sec22res"])
     ctx.builder.add_section(
         "sec22res",
         ctx.section_title["sec22res"],
-        level=2,
-        toc_level=1,
+        level=lvl,
+        toc_level=toc_lvl,
     )
     if is_commentaires_auto_enabled(ctx.presentation_cfg):
         p_comm = build_comment_paragraph("sec22_conformite", ctx)
@@ -681,7 +691,7 @@ def render_sec3(ctx: PdfContext) -> None:
     pej_txt = pluralize(ctx.nb_pej, "procédure d'enquête judiciaire", "procédures d'enquête judiciaire")
     pa_txt = pluralize(ctx.nb_pa, "procédure administrative", "procédures administratives")
     pve_txt = pluralize(ctx.nb_pve, "procès-verbal électronique", "procès-verbaux électroniques")
-    ctx.builder.add_paragraph(
+    ctx.builder.append_pending_paragraph(
         f"Sur la période : {pej_txt} (PEJ), {pa_txt} (PA), {pve_txt} (PVe).",
     )
     pve_dom = _load_csv_opt(ctx.out_dir, "pve_global_par_domaine.csv")
@@ -1034,7 +1044,13 @@ def render_sec4(ctx: PdfContext) -> None:
     # Gabarit resserré : viser une section 4 sur une page A4 (hors cas extrêmes).
     sec4_tbl_sp = 1.0
     sec4_img_sp = 0.8
-    ctx.builder.add_section("sec4", ctx.section_title["sec4"], compact=True)
+    page_breaks = (ctx.presentation_cfg or {}).get("sections", {}).get("page_break_before") or []
+    ctx.builder.add_section(
+        "sec4",
+        ctx.section_title["sec4"],
+        compact=True,
+        start_on_new_page="sec4" in page_breaks,
+    )
     ctx.builder.append_pending_paragraph("<i>Note importante : Le décompte des effectifs selon le type d'usager suit des règles spécifiques qui sont détaillées dans la notice méthodologique.</i>")
     
     if is_section_enabled(ctx.presentation_cfg, "sec4", True) and (ctx.agg_usager is None or ctx.agg_usager.empty):
@@ -1090,7 +1106,7 @@ def render_sec4(ctx: PdfContext) -> None:
             if tbl_cross:
                 n_dom = len(tbl_cross[0]) - 1
                 col_widths = usagers_x_domaine_col_widths(ctx.avail_w, n_dom, ctx.tables_layout)
-                cap = pdf_metric_caption("Usagers × Domaine", "effectifs")
+                cap = pdf_metric_caption("Usagers × domaine", "effectifs")
                 if overflow_html:
                     cap = f"{cap}<br/><br/>{overflow_html}"
                 ctx.builder.add_table(tbl_cross, caption=cap, col_widths=col_widths, col_aligns=["LEFT"] + ["RIGHT"] * n_dom, wide_headers=True, wide_header_layout=resolve_usagers_x_domaine_header_layout(ctx.tables_layout), wide_header_font_size=resolve_usagers_x_domaine_header_font_size(ctx.tables_layout), wide_header_max_lines=resolve_usagers_x_domaine_header_max_lines(ctx.tables_layout), keep_together=True, spacer_after_mm=sec4_tbl_sp)
@@ -1261,8 +1277,14 @@ def render_sec5map(ctx: PdfContext) -> None:
             ctx.builder.add_paragraph("<i>Cartographie désactivée pour ce bilan.</i>")
     elif is_section_enabled(ctx.presentation_cfg, "sec5map", True) and ctx.global_map_paths and show_map_block:
         echelle_val = getattr(ctx, "echelle", "departement")
+        is_pnf = str((getattr(ctx, "profile", None) or {}).get("restrict_geo") or "").strip().lower() == "pnf"
         is_reg = echelle_val == "region" or str(getattr(ctx, "dept_name_typo", "")).lower().startswith("région")
-        loc_str = "la région" if is_reg else "le département"
+        if is_pnf:
+            loc_str = "le Parc national de forêts"
+        elif is_reg:
+            loc_str = "la région"
+        else:
+            loc_str = "le département"
         ctx.builder.append_pending_paragraph(
             f"Répartition spatiale des contrôles et procédures sur {loc_str}.",
         )
@@ -1303,21 +1325,31 @@ def _filter_sources_meta_for_period(sources_meta: list[dict[str, str]], date_deb
 def render_sec6(ctx: PdfContext) -> None:
     ctx.builder.add_section("sec6", ctx.section_title["sec6"])
     vent_mode = resolve_ventilation_mode_global(ctx.date_deb, ctx.date_fin)
-    perim_formatted = format_perimetre_title_label(getattr(ctx, "echelle", "departement"), ctx.dept_name_typo)
-    if perim_formatted.startswith("Département "):
-        perim_label = "département " + perim_formatted[len("Département "):]
-    elif perim_formatted.startswith("Départements "):
-        perim_label = "départements " + perim_formatted[len("Départements "):]
+    is_pnf = str((getattr(ctx, "profile", None) or {}).get("restrict_geo") or "").strip().lower() == "pnf"
+    if is_pnf:
+        from core.common.utilitaires_metier import get_pnf_departements
+        pnf_depts = get_pnf_departements(ctx.profile or {})
+        perim_label = "Parc national de forêts"
+        perim_code = "départements " + " et ".join(pnf_depts) if pnf_depts else str(ctx.dept_code)
+        prof_label = "Bilan du Parc national de forêts"
     else:
-        perim_label = perim_formatted
+        perim_formatted = format_perimetre_title_label(getattr(ctx, "echelle", "departement"), ctx.dept_name_typo)
+        if perim_formatted.startswith("Département "):
+            perim_label = "département " + perim_formatted[len("Département "):]
+        elif perim_formatted.startswith("Départements "):
+            perim_label = "départements " + perim_formatted[len("Départements "):]
+        else:
+            perim_label = perim_formatted
+        perim_code = str(ctx.dept_code)
+        prof_label = "Bilan global"
 
     methodo = build_sec6_methodology_html(
         effective_cfg=ctx.presentation_cfg,
         context=build_sec6_methodology_context(
             period_str=f"du {ctx.date_deb.date():%d/%m/%Y} au {ctx.date_fin.date():%d/%m/%Y}",
             perimetre_name=perim_label,
-            perimetre_code=str(ctx.dept_code),
-            profile_label="Bilan global",
+            perimetre_code=perim_code,
+            profile_label=prof_label,
             profile_id=ctx.profile_id,
             diffusion=ctx.diffusion,
             nb_localisations=ctx.nb_localisations,
@@ -1325,6 +1357,7 @@ def render_sec6(ctx: PdfContext) -> None:
             nb_pa=ctx.nb_pa,
             nb_pve=ctx.nb_pve,
             ventilation_mode=vent_mode,
+            is_pnf_profile=is_pnf,
             show_usagers=is_section_enabled(ctx.presentation_cfg, "sec4", True),
         ),
     )

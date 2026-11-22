@@ -100,6 +100,88 @@ def _shapely_to_pathpatch(geom, transform):
     return PathPatch(path, transform=transform, facecolor='none', edgecolor='none')
 
 
+def _select_controles_gpkg(
+    gpkg_files: list[Path],
+    *,
+    dept_code: str = "",
+    out_dir: Path | None = None,
+    profile_id: str = "global",
+    is_pnf: bool = False,
+) -> Path | None:
+    """Sélectionne le fichier GeoPackage de contrôles le plus pertinent pour le profil et le territoire."""
+    if not gpkg_files:
+        return None
+
+    unique_files: list[Path] = []
+    seen: set[Path] = set()
+    for path in gpkg_files:
+        try:
+            key = path.resolve()
+        except OSError:
+            key = path
+        if key not in seen:
+            seen.add(key)
+            unique_files.append(path)
+
+    prof_clean = str(profile_id or "").strip().lower()
+    prof_base = prof_clean.split("_")[0] if prof_clean else ""
+    out_dir_resolved = None
+    out_dir_name = ""
+    if out_dir is not None:
+        out_dir_name = str(out_dir.name).strip().lower()
+        try:
+            out_dir_resolved = out_dir.resolve()
+        except OSError:
+            out_dir_resolved = out_dir
+
+    reg_match = re.search(r"r\d+", out_dir_name) or re.search(r"r\d+", str(dept_code or "").lower())
+    reg_tag = reg_match.group(0) if reg_match else ""
+    dept_tokens = [
+        tok for tok in re.split(r"[^a-z0-9]+", str(dept_code or "").strip().lower())
+        if tok and tok != reg_tag
+    ]
+
+    def _score(path: Path) -> tuple[int, int, int, float]:
+        fname = path.name.lower()
+        if is_pnf:
+            score_profile = 2 if "pnf" in fname else 0
+        elif prof_clean and prof_clean in fname:
+            score_profile = 2
+        elif prof_base and prof_base != "global" and prof_base in fname:
+            score_profile = 2
+        elif prof_base == "global" and "global" in fname:
+            score_profile = 1
+        else:
+            score_profile = 0
+
+        score_territory = 0
+        if reg_tag and reg_tag in fname:
+            score_territory += 3
+        if dept_tokens:
+            matched_tokens = sum(1 for tok in dept_tokens if re.search(rf"(^|[^a-z0-9]){re.escape(tok)}([^a-z0-9]|$)", fname))
+            if matched_tokens == len(dept_tokens):
+                score_territory += 2
+            elif matched_tokens > 0:
+                score_territory += 1
+
+        score_local = 0
+        if out_dir_resolved is not None:
+            try:
+                path.resolve().relative_to(out_dir_resolved)
+                score_local = 1
+            except (ValueError, OSError):
+                score_local = 0
+
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+
+        return (score_profile, score_territory, score_local, mtime)
+
+    return max(unique_files, key=_score)
+
+
 def _generate_dept_vignette(
     dept_code: str,
     out_dir: Path,
@@ -171,27 +253,16 @@ def _generate_dept_vignette(
             pts_dept = None
             if gpd is not None and gpkg_files:
                 try:
-                    import re
-                    code_clean = str(dept_code).strip().lower()
-                    out_dir_name = str(out_dir.name).strip().lower()
-                    reg_match = re.search(r"r\d+", out_dir_name)
-                    reg_tag = reg_match.group(0) if reg_match else ""
+                    target_gpkg = _select_controles_gpkg(
+                        gpkg_files,
+                        dept_code=str(dept_code),
+                        out_dir=out_dir,
+                        profile_id=str(profile_id),
+                        is_pnf=is_pnf,
+                    )
+                    if target_gpkg is None:
+                        raise FileNotFoundError("Aucun fichier contrôles GPKG disponible")
 
-                    matching = []
-                    for f in gpkg_files:
-                        fname = f.name.lower()
-                        if reg_tag and reg_tag in fname:
-                            matching.append(f)
-                        elif code_clean in fname:
-                            matching.append(f)
-
-                    if matching:
-                        matching.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-                        target_gpkg = matching[0]
-                    else:
-                        gpkg_files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-                        target_gpkg = gpkg_files[0]
-                    
                     gdf_pts = gpd.read_file(target_gpkg)
                     if gdf_pts.crs is None or gdf_pts.crs.to_epsg() != 2154:
                         if gdf_pts.crs is not None:
@@ -231,7 +302,7 @@ def _generate_dept_vignette(
                     logger.debug("Repli sur exception (%s:%d) : %s", __name__, 230, exc)
 
                 cbar = fig.colorbar(hb, ax=ax, orientation='horizontal', pad=0.02, shrink=0.25, aspect=12)
-                cbar.set_label('Pression de contrôle (faible -> forte)', fontsize=cbar_fontsize, color=dept_ec)
+                cbar.set_label('Pression de contrôle (faible → forte)', fontsize=cbar_fontsize, color=dept_ec)
                 cbar.ax.tick_params(labelsize=5.5)
 
             minx, miny, maxx, maxy = gdf_dept.total_bounds
@@ -330,7 +401,16 @@ def _generate_region_choropleth(
                 from core.cartographie.pochoir_helper import gpd
                 if gpd is not None and gpkg_files:
                     try:
-                        gdf_pts = gpd.read_file(gpkg_files[0])
+                        target_gpkg = _select_controles_gpkg(
+                            gpkg_files,
+                            dept_code=str(dept_code),
+                            out_dir=out_dir,
+                            profile_id=str(profile_id),
+                            is_pnf=is_pnf,
+                        )
+                        if target_gpkg is None:
+                            raise FileNotFoundError("Aucun fichier contrôles GPKG disponible")
+                        gdf_pts = gpd.read_file(target_gpkg)
                         if gdf_pts.crs is None or gdf_pts.crs.to_epsg() != 2154:
                             gdf_pts = gdf_pts.set_crs("EPSG:2154") if gdf_pts.crs is None else gdf_pts.to_crs("EPSG:2154")
                         try:
@@ -363,8 +443,22 @@ def _generate_region_choropleth(
 
                     cbar = fig.colorbar(hb, ax=ax, orientation='horizontal', pad=0.02, shrink=cbar_shrink, aspect=20)
                     cbar.ax.set_title(cbar_title_text, fontsize=cbar_title_fontsize, color=dept_ec, pad=2)
+                    import math
                     import matplotlib.ticker as ticker
-                    cbar.ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, pos: f"{int(round(x))}"))
+                    cbar.ax.xaxis.set_minor_locator(ticker.NullLocator())
+                    cbar.ax.xaxis.set_minor_formatter(ticker.NullFormatter())
+                    vmin_i = max(1, int(math.floor(hb.norm.vmin or 1)))
+                    vmax_i = max(vmin_i, int(math.ceil(hb.norm.vmax or vmin_i)))
+                    if vmax_i <= 6:
+                        cbar.set_ticks(list(range(vmin_i, vmax_i + 1)))
+                    elif vmax_i <= 12:
+                        ticks = list(range(vmin_i, vmax_i + 1, 2))
+                        if vmax_i not in ticks:
+                            ticks.append(vmax_i)
+                        cbar.set_ticks(ticks)
+                    else:
+                        cbar.ax.xaxis.set_major_locator(ticker.LogLocator(base=10, subs=(1.0, 2.0, 5.0), numticks=5))
+                    cbar.ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, pos: f"{int(round(x))}" if x >= 1 else ""))
                     cbar.ax.tick_params(labelsize=cbar_labelsize)
 
                 if gdf_coeur is not None and not gdf_coeur.empty:
@@ -514,8 +608,8 @@ def render_sec_region_dashboard(ctx: Any) -> None:
                     pa_tot = int(df_coeur["nb_pa"].sum()) or int(ctx.nb_pa or 0)
                     pve_tot = int(df_coeur["nb_pve"].sum()) or int(ctx.nb_pve or 0)
                     
-                    kf.append((f"{ops_total}", "Opérations AOA (Total PNF)"))
-                    kf.append((f"{ops_coeur}", "Opérations en Cœur de parc"))
+                    kf.append((f"{ops_total}", "Opérations AOA (total PNF)"))
+                    kf.append((f"{ops_coeur}", "Opérations en cœur de parc"))
                     kf.append((f"{pve_tot} PVe | {pej_tot} PEJ | {pa_tot} PA", "Procédures sur le périmètre PNF"))
             except Exception as exc:
                 logger.debug("Repli sur exception (%s:%d) : %s", __name__, 520, exc)
@@ -618,15 +712,27 @@ def render_sec_region_dashboard(ctx: Any) -> None:
         diff = int(abs(somme_dept - total_reg))
         str_somme = f"{somme_dept:,}".replace(",", "\u00a0")
         str_total = f"{total_reg:,}".replace(",", "\u00a0")
+        total_lbl = "total PNF" if is_pnf else "total régional"
         if somme_dept > total_reg:
+            op_phrase = (
+                "1 opération inter-départementale est comptabilisée"
+                if diff == 1
+                else f"{diff} opérations inter-départementales sont comptabilisées"
+            )
             note_txt = (
-                f"<i>* La somme par département ({str_somme} ops) excède le total régional ({str_total} ops) "
-                f"car {diff} opération(s) inter-départementale(s) sont comptabilisées dans chaque territoire concerné.</i>"
+                f"<i>* La somme par département ({str_somme} opérations) excède le {total_lbl} ({str_total} opérations) "
+                f"car {op_phrase} dans chaque territoire concerné.</i>"
             )
         else:
+            op_phrase = (
+                "1 opération n'est pas rattachée"
+                if diff == 1
+                else f"{diff} opérations ne sont pas rattachées"
+            )
+            perim_lbl = "du périmètre" if is_pnf else "de la région"
             note_txt = (
-                f"<i>* La somme par département ({str_somme} ops) est inférieure au total régional ({str_total} ops) "
-                f"car {diff} opération(s) ne sont pas rattachées à un département de la région.</i>"
+                f"<i>* La somme par département ({str_somme} opérations) est inférieure au {total_lbl} ({str_total} opérations) "
+                f"car {op_phrase} à un département {perim_lbl}.</i>"
             )
         style_note = ParagraphStyle(
             "RegMapDynamicNote",
@@ -649,7 +755,7 @@ def render_sec_region_dashboard(ctx: Any) -> None:
         ref_pie_w = getattr(ctx, "ref_pie_w", 0.78)
         donut_path = chart_pie(
             domain_counts_filtered,
-            "Répartition par Domaine de contrôle",
+            "Répartition par domaine de contrôle",
             ctx.tmp_dir,
             "region_domaines_donut.png",
             figure_scale=ref_pie_fs,
@@ -687,7 +793,7 @@ def render_sec_region_dashboard(ctx: Any) -> None:
             regrouper_autres = bool((getattr(ctx, "profile", {}) or {}).get("regrouper_autres_usagers", False))
             donut_usg_path = chart_pie(
                 usg_counts,
-                "Répartition par Type d'usager",
+                "Répartition par type d'usager",
                 ctx.tmp_dir,
                 "region_usagers_donut.png",
                 figure_scale=getattr(ctx, "ref_pie_fs", 1.22),
@@ -721,7 +827,7 @@ def render_sec_region_dashboard(ctx: Any) -> None:
 
     # --- PAGE 2 PNF V2 : FOCUS CŒUR VS AOA & TYPOLOGIE DES USAGERS ---
     if is_pnf:
-        ctx.builder.add_paragraph("<b>1.2 Répartition spatiale (Cœur de parc vs AOA) et Typologie des Usagers</b>", style="Heading2")
+        ctx.builder.add_paragraph("<b>Répartition spatiale (cœur de parc et AOA) et typologie des usagers</b>", style="Heading2")
         ctx.builder.add_spacer(4)
 
         # 1. Tableau Cœur vs AOA vs Non géolocalisé (agrégé globalement sans décomposition 21/52)
@@ -736,11 +842,12 @@ def render_sec_region_dashboard(ctx: Any) -> None:
                     df_c_grouped["order"] = df_c_grouped["zonage"].map(lambda z: order_map.get(z, 99))
                     df_c_grouped = df_c_grouped.sort_values("order")
 
-                    c_data = [["Zonage / Territoire", "Opérations", "Localisations", "PEJ", "PA", "PVe"]]
+                    c_data = [["Zonage / territoire", "Opérations", "Localisations", "PEJ", "PA", "PVe"]]
                     tot_ops_c, tot_locs_c, tot_pej_c, tot_pa_c, tot_pve_c = 0, 0, 0, 0, 0
                     
                     for _, r in df_c_grouped.iterrows():
-                        zon = str(r["zonage"])
+                        zon_raw = str(r["zonage"])
+                        zon = "AOA (hors cœur)" if zon_raw == "AOA (Hors cœur)" else zon_raw
                         ops = int(r["nb_operations"])
                         locs = int(r["nb_localisations"])
                         pej = int(r["nb_pej"])
@@ -826,7 +933,7 @@ def render_sec_region_dashboard(ctx: Any) -> None:
                     if u_chart_dict:
                         u_chart_path = chart_pie_legend_right(
                             u_chart_dict,
-                            "Répartition des contrôles par Type d'usager",
+                            "Répartition des contrôles par type d'usager",
                             ctx.tmp_dir,
                             "pnf_usagers_donut.png",
                             figure_scale=ctx.figure_scale,
@@ -857,6 +964,8 @@ def render_sec_region_dashboard(ctx: Any) -> None:
         depts = sorted(df["departement"].unique().tolist())
 
         # 1. Construction du tableau comparatif interdépartemental
+        ctx.builder.add_paragraph("<b>Synthèse comparative par département</b>", style="Heading2")
+        ctx.builder.add_spacer(4)
         table_data = [["Dépt", "Libellé département", "Opérations", "Localisations", "PEJ", "PA", "PVe"]]
         tot_ops, tot_locs, tot_pej, tot_pa, tot_pve = 0, 0, 0, 0, 0
 
@@ -1126,7 +1235,7 @@ def render_sec_region_fiches(ctx: PdfContext) -> None:
         if is_pnf and ops_coeur_dept > 0:
             dept_kfis = [
                 (str(total_ops), "Opérations AOA"),
-                (f"{ops_coeur_dept}", "dont Cœur de parc"),
+                (f"{ops_coeur_dept}", "dont cœur de parc"),
                 (f"{total_pve} / {total_pej} / {total_pa}", "PVe / PEJ / PA")
             ]
         else:
@@ -1191,7 +1300,7 @@ def render_sec_region_fiches(ctx: PdfContext) -> None:
                     ctx.tmp_dir,
                     img_name,
                     figure_scale=ctx.figure_scale,
-                    legend_fontsize=6.5 if visuel_droite == "usagers" else 7.0,
+                    legend_fontsize=float(fiches_cfg.get("legend_fontsize_donut", 6.5 if visuel_droite == "usagers" else 7.0)),
                     other_label="Autre usager" if (visuel_droite == "usagers" and regrouper_autres) else "Autres domaines",
                 )
                 pie_w = ctx.avail_w * 0.46 if (show_nc or show_mail or visuel_droite == "usagers") else ctx.avail_w * 0.48
@@ -1262,7 +1371,7 @@ def render_sec_region_fiches(ctx: PdfContext) -> None:
                         f"{int(other_df['nb_pej'].sum())} / {int(other_df['nb_pa'].sum())} / {int(other_df['nb_pve'].sum())}"
                     ])
 
-                caption_txt = f"Synthèse par Thème SNC - {dept_name}"
+                caption_txt = f"Synthèse par thème SNC — {dept_name}"
             else:
                 cols_dom = [c for c in ["nb_operations", "nb_localisations", "nb_pej", "nb_pa", "nb_pve"] if c in df_dept.columns]
                 df_dom = df_dept.groupby("domaine")[cols_dom].sum().reset_index()
@@ -1270,7 +1379,7 @@ def render_sec_region_fiches(ctx: PdfContext) -> None:
                 top5_df = df_dom_sorted.head(5)
                 other_df = df_dom_sorted.iloc[5:]
 
-                tbl_dept = [["Domaine Métier", "Opérations", "Localisations", "PEJ / PA / PVe"]]
+                tbl_dept = [["Domaine métier", "Opérations", "Localisations", "PEJ / PA / PVe"]]
                 for _, r in top5_df.iterrows():
                     dom_label = re.sub(r"^\[\d+\]\s*", "", str(r["domaine"])).strip()
                     tbl_dept.append([
@@ -1286,7 +1395,7 @@ def render_sec_region_fiches(ctx: PdfContext) -> None:
                         str(int(other_df["nb_localisations"].sum())),
                         f"{int(other_df['nb_pej'].sum())} / {int(other_df['nb_pa'].sum())} / {int(other_df['nb_pve'].sum())}"
                     ])
-                caption_txt = f"Synthèse par domaine principal - {dept_name}"
+                caption_txt = f"Synthèse par domaine principal — {dept_name}"
 
             ctx.builder.add_table(
                 tbl_dept,
@@ -1336,7 +1445,7 @@ def render_sec_region_fiches(ctx: PdfContext) -> None:
                 b_dept.add_page_break()
                 b_dept.add_section("sec_dept_solo_detail", f"Détail par domaine et thème - {dept_name}", level=2)
                 
-                headers_full = ["Domaine Métier", "Thème", "Opérations", "Localisations", "PEJ / PA / PVe"]
+                headers_full = ["Domaine métier", "Thème", "Opérations", "Localisations", "PEJ / PA / PVe"]
                 tbl_full = [headers_full]
                 
                 for _, r_full in df_dept.iterrows():

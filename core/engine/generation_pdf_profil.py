@@ -448,11 +448,11 @@ def _generate_pdf_content(
         if is_pnf:
             from core.common.utilitaires_metier import get_pnf_departements, get_dept_name
             pnf_depts = get_pnf_departements(profile)
-            depts_label = " & ".join(get_dept_name(d) for d in pnf_depts)
+            depts_label = " et ".join(get_dept_name(d) for d in pnf_depts)
             sections = [
                 ("sec_region_dashboard", "1. Synthèse globale Parc national de forêts"),
                 ("sec22", "2. Répartition de l'activité par domaine de contrôle"),
-                ("sec22theme", "3. Répartition par thèmes et Charte du Parc"),
+                ("sec22theme", "3. Répartition par thèmes et charte du parc"),
                 ("sec22res", "4. Résultats des contrôles"),
                 ("sec4", "5. Activité par typologie d’usager"),
                 ("sec3", "6. Procédures judiciaires et administratives (PEJ, PA, PVe)"),
@@ -465,11 +465,12 @@ def _generate_pdf_content(
                 ("sec_region_fiches", "2. Fiches départementales"),
                 ("sec5map", "3. Localisation cartographique"),
             ]
+        next_num = len(sections) + 1
         if annexe_detaillee:
-            sections.append(("secregion", "4. Annexe technique : Détail par domaine et thème"))
-            sections.append(("sec6", "5. Annexes méthodologiques"))
+            sections.append(("secregion", f"{next_num}. Annexe technique : détail par domaine et thème"))
+            sections.append(("sec6", f"{next_num + 1}. Annexes méthodologiques"))
         else:
-            sections.append(("sec6", "4. Annexes méthodologiques"))
+            sections.append(("sec6", f"{next_num}. Annexes méthodologiques"))
 
         section_title = {sid: title for sid, title in sections}
 

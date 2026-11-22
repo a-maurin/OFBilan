@@ -1759,21 +1759,6 @@ class PDFReportBuilder:
             self._pending_section = None
 
         try:
-            debug_path = r"C:\Users\aguirre.maurin\.gemini\antigravity\brain\3fa1562d-d681-494a-bf8c-f533542965b2\scratch\story_flowables.txt"
-            with open(debug_path, "w", encoding="utf-8") as f:
-                for idx, flowable in enumerate(self.story):
-                    f.write(f"{idx}: {type(flowable).__name__}\n")
-                    if hasattr(flowable, "_content"):
-                        f.write(f"  Nested: {[type(x).__name__ for x in flowable._content]}\n")
-                    if hasattr(flowable, "text"):
-                        f.write(f"  Text: {flowable.text[:100]}\n")
-                    if type(flowable).__name__ == "KeepTogether":
-                        for sub in getattr(flowable, "_content", []):
-                            if hasattr(sub, "text"):
-                                f.write(f"    SubText: {sub.text[:100]}\n")
-        except Exception as exc:
-            logging.getLogger(__name__).debug("Repli sur exception (%s:%d) : %s", __name__, 1750, exc)
-        try:
             self.doc.multiBuild(self.story)
         finally:
             shutil.rmtree(self._tmp_dir, ignore_errors=True)

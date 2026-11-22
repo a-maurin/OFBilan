@@ -43,7 +43,7 @@
 version: 1
 gabarit_id: pnf_v2
 label: "PNF v2"
-description: "Gabarit de présentation Bilan PNF (AOA, Cœur de parc, avec focus 21 & 52)"
+description: "Gabarit de présentation bilan PNF (AOA, cœur de parc, avec focus 21 et 52)"
 
 cible: les_deux
 profils_compatibles:
@@ -53,10 +53,12 @@ profils_compatibles:
 title:
   line1: "Bilan des activités de police\nde l'environnement de l'OFB"
   line2_mode: fixed
-  line2_fixed: "Parc National de Forêts"
+  line2_fixed: "Parc national de forêts"
   line3_mode: none
 
 sections:
+  page_break_before:
+    - sec4
   order:
     - sec1
     - sec2
@@ -75,9 +77,9 @@ sections:
     - sec5
     - sec6
   perimetres:
-    aoa: "Synthèse globale Aire Optimale d'Adhésion (AOA)"
-    coeur: "Focus dédié Cœur de Parc National"
-    departements: "Fiches synthétiques territoriales (Côte-d'Or & Haute-Marne)"
+    aoa: "Synthèse globale aire optimale d'adhésion (AOA)"
+    coeur: "Focus dédié cœur de parc national"
+    departements: "Fiches synthétiques territoriales (Côte-d'Or et Haute-Marne)"
 
 cartographie:
   items_masques_brochure:
@@ -120,6 +122,8 @@ fiches_departementales:
   strict_a4_single_page: true
 
 sections_enrichies:
+  fiches_departementales:
+    legend_fontsize_donut: 8.0
   synthese_regionale:
     afficher_donut_usagers: false
     legend_fontsize_donut: 9.0
