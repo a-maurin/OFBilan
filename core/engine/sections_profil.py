@@ -1129,11 +1129,13 @@ def render_sec42(ctx: PdfContext) -> None:
     df_ru = ctx.res_usager.copy()
     required_cols = {"type_usager", "Conforme", "Infraction", "Manquement"}
     if required_cols.issubset(set(df_ru.columns)):
+        has_manq_inf = "Manquement et infraction" in df_ru.columns and int(df_ru["Manquement et infraction"].sum()) > 0
         if "Total" not in df_ru.columns:
             df_ru["Total"] = (
                 df_ru["Conforme"].fillna(0).astype(int)
                 + df_ru["Infraction"].fillna(0).astype(int)
                 + df_ru["Manquement"].fillna(0).astype(int)
+                + (df_ru["Manquement et infraction"].fillna(0).astype(int) if has_manq_inf else 0)
                 + (df_ru["Autre_resultat"].fillna(0).astype(int) if "Autre_resultat" in df_ru.columns else 0)
             )
         df_ru = df_ru.sort_values(by="Total", ascending=False, kind="stable").reset_index(drop=True)
@@ -1143,6 +1145,8 @@ def render_sec42(ctx: PdfContext) -> None:
             "Infraction": [int(x) for x in df_ru["Infraction"].tolist()],
             "Manquement": [int(x) for x in df_ru["Manquement"].tolist()],
         }
+        if has_manq_inf:
+            series["Manquement et infraction"] = [int(x) for x in df_ru["Manquement et infraction"].tolist()]
         has_autre = "Autre_resultat" in df_ru.columns and int(df_ru["Autre_resultat"].sum()) > 0
         if has_autre:
             series["En attente"] = [int(x) for x in df_ru["Autre_resultat"].tolist()]
@@ -1157,6 +1161,7 @@ def render_sec42(ctx: PdfContext) -> None:
             df_ru["Conforme"].sum()
             + df_ru["Infraction"].sum()
             + df_ru["Manquement"].sum()
+            + (df_ru["Manquement et infraction"].sum() if has_manq_inf else 0)
             + (df_ru["Autre_resultat"].sum() if "Autre_resultat" in df_ru.columns else 0)
         ) or 1.0
         ru_cfg = ctx.tables_layout.get("resultats_usagers") if isinstance(ctx.tables_layout, dict) else {}
@@ -1175,6 +1180,7 @@ def render_sec42(ctx: PdfContext) -> None:
             "% infraction",
             "Manquement",
             "% manquement",
+            *(["Manq. et inf.", "% manq. et inf."] if has_manq_inf else []),
             *(["En attente", "% en attente"] if has_autre else []),
             "Total",
             "% du total",
@@ -1194,18 +1200,23 @@ def render_sec42(ctx: PdfContext) -> None:
             c = int(row.get("Conforme", 0))
             i = int(row.get("Infraction", 0))
             m = int(row.get("Manquement", 0))
+            mi = int(row.get("Manquement et infraction", 0)) if has_manq_inf else 0
             a = int(row.get("Autre_resultat", 0)) if has_autre else 0
-            t = c + i + m + a
+            t = c + i + m + mi + a
             if t > 0:
-                parts = [c, i, m] + ([a] if has_autre else [])
+                parts = [c, i, m] + ([mi] if has_manq_inf else []) + ([a] if has_autre else [])
                 pct_row = int_percents_largest_remainder(parts)
                 k = 0
                 pc_c = f"{pct_row[k]} %"; k += 1
                 pc_i = f"{pct_row[k]} %"; k += 1
                 pc_m = f"{pct_row[k]} %"; k += 1
+                pc_mi = (f"{pct_row[k]} %" if has_manq_inf else "")
+                if has_manq_inf:
+                    k += 1
                 pc_a = (f"{pct_row[k]} %" if has_autre else "")
             else:
                 pc_c = pc_i = pc_m = "n.d."
+                pc_mi = ""
                 pc_a = ""
 
             row_cells = [
@@ -1217,6 +1228,8 @@ def render_sec42(ctx: PdfContext) -> None:
                 str(m),
                 pc_m,
             ]
+            if has_manq_inf:
+                row_cells.extend([str(mi), pc_mi])
             if has_autre:
                 row_cells.extend([str(a), pc_a])
             row_cells.extend([str(t), _pct_table_cell(t, total_global)])

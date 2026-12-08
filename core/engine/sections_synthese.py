@@ -326,6 +326,9 @@ def render_sec4_usagers(ctx: PdfContext) -> None:
             "Infraction": [int(x) for x in ctx.res_usager["Infraction"].tolist()],
             "Manquement": [int(x) for x in ctx.res_usager["Manquement"].tolist()],
         }
+        has_manq_inf = "Manquement et infraction" in ctx.res_usager.columns and int(ctx.res_usager["Manquement et infraction"].sum()) > 0
+        if has_manq_inf:
+            series["Manquement et infraction"] = [int(x) for x in ctx.res_usager["Manquement et infraction"].tolist()]
         if "Autre_resultat" in ctx.res_usager.columns and int(ctx.res_usager["Autre_resultat"].sum()) > 0:
             series["En attente"] = [int(x) for x in ctx.res_usager["Autre_resultat"].tolist()]
         bar_path = chart_bar_horizontal_stacked(
@@ -344,6 +347,7 @@ def render_sec4_usagers(ctx: PdfContext) -> None:
             ctx.res_usager["Conforme"].sum()
             + ctx.res_usager["Infraction"].sum()
             + ctx.res_usager["Manquement"].sum()
+            + (ctx.res_usager["Manquement et infraction"].sum() if has_manq_inf else 0)
             + (ctx.res_usager["Autre_resultat"].sum() if has_autre else 0)
         ) or 1.0
         tbl_res = [
@@ -352,6 +356,7 @@ def render_sec4_usagers(ctx: PdfContext) -> None:
                 "Conforme",
                 "Infraction",
                 "Manquement",
+                *(["Manq. et inf."] if has_manq_inf else []),
                 *(["En attente"] if has_autre else []),
                 "Total",
                 "% du total",
@@ -361,14 +366,16 @@ def render_sec4_usagers(ctx: PdfContext) -> None:
             c = int(row.get("Conforme", 0))
             i = int(row.get("Infraction", 0))
             m = int(row.get("Manquement", 0))
+            mi = int(row.get("Manquement et infraction", 0)) if has_manq_inf else 0
             a = int(row.get("Autre_resultat", 0)) if has_autre else 0
-            t = c + i + m + a
+            t = c + i + m + mi + a
             tbl_res.append(
                 [
                     _truncate_with_dash(_display_type_usager(row.get("type_usager", "")), 34),
                     str(c),
                     str(i),
                     str(m),
+                    *( [str(mi)] if has_manq_inf else [] ),
                     *( [str(a)] if has_autre else [] ),
                     str(t),
                     _pct_table_cell(t, total_global),

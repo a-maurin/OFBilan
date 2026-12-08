@@ -664,6 +664,8 @@ def key_figures_table_rows(
     if not figures_rows or not any(figures_rows):
         return Spacer(1, 0)
     n_cols = max(len(row) for row in figures_rows)
+    if n_cols <= 0:
+        return Spacer(1, 0)
     val_style = val_style or styles["KeyFigure"]
     lbl_style = lbl_style or styles["KeyFigureLabel"]
     table_rows: list[list] = []

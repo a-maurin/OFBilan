@@ -3156,7 +3156,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 let htmlLines = resGeoUnits.map((unit, idx) => {
                     let val = (unit.stats && unit.stats[statKey] !== undefined) ? unit.stats[statKey] : 0;
                     if (hasDynamicExclusion && statKey === 'total_controles') {
-                        val = resN.points ? resN.points.length : 0;
+                        const ops = new Set((resN.points || []).map(p => p.fc_id || p.dc_id).filter(Boolean));
+                        val = ops.size || (resN.points ? resN.points.length : 0);
                     }
                     const label = parsedCodes[idx];
                     return `<div style="display: flex; align-items: baseline; margin-bottom: 4px;">
@@ -3168,7 +3169,10 @@ document.addEventListener('DOMContentLoaded', () => {
             } else {
                 let valN = (resN.stats && resN.stats[statKey] !== undefined) ? resN.stats[statKey] : 0;
                 if (hasDynamicExclusion) {
-                    if (statKey === 'total_controles') valN = resN.points ? resN.points.length : 0;
+                    if (statKey === 'total_controles') {
+                        const ops = new Set((resN.points || []).map(p => p.fc_id || p.dc_id).filter(Boolean));
+                        valN = ops.size || (resN.points ? resN.points.length : 0);
+                    }
                     if (statKey === 'total_pej') valN = resN.procedures ? resN.procedures.filter(p => (p.type || '').toUpperCase().includes('PEJ')).length : 0;
                     if (statKey === 'total_pa') valN = resN.procedures ? resN.procedures.filter(p => (p.type || '').toUpperCase().includes('PA')).length : 0;
                     if (statKey === 'total_pve') valN = resN.procedures ? resN.procedures.filter(p => (p.type || '').toUpperCase().includes('PVE')).length : 0;
@@ -3187,6 +3191,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
                 updateStatElement('val-controles', 'total_controles');
+                const locEl = document.getElementById('val-controles-loc');
+                if (locEl) {
+                    const hasDynExcl = dynamicExclusions.types.size > 0 || dynamicExclusions.domaines.size > 0 || dynamicExclusions.themes.size > 0 || dynamicExclusions.actions.size > 0;
+                    const nbLoc = hasDynExcl ? (resN.points ? resN.points.length : 0) : ((resN.stats && resN.stats.total_localisations !== undefined) ? resN.stats.total_localisations : (resN.points ? resN.points.length : 0));
+                    locEl.textContent = `${nbLoc} localisation${nbLoc > 1 ? 's' : ''}`;
+                }
                 updateStatElement('val-pej', 'total_pej');
                 updateStatElement('val-pa', 'total_pa');
                 updateStatElement('val-usagers-controles', 'total_usagers_controles');

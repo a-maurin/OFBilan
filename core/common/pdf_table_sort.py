@@ -101,6 +101,7 @@ _RESULTATS_CONTROLES_ROW_ORDER: tuple[str, ...] = (
     "Non-conforme",
     "Dont manquement",
     "Dont infraction",
+    "Dont manquement et infraction",
     "En attente",
 )
 
@@ -108,7 +109,7 @@ _RESULTATS_CONTROLES_ROW_ORDER: tuple[str, ...] = (
 def resultat_controle_label_for_pdf(resultat: object) -> str:
     """Ajoute des espaces incécables d'indentation HTML pour les sous-lignes 'Dont...'."""
     label = str(resultat or "").strip()
-    if label in ("Dont infraction", "Dont manquement"):
+    if label in ("Dont infraction", "Dont manquement", "Dont manquement et infraction"):
         return f"&nbsp;&nbsp;&nbsp;{label}"
     return label
 
@@ -253,7 +254,7 @@ def build_resultats_par_usager_domaine_pdf_rows(
         return [], [], False
 
     work = df.copy()
-    for col in ("nb_conforme", "nb_manquement", "nb_infraction", "nb_en_attente"):
+    for col in ("nb_conforme", "nb_manquement", "nb_infraction", "nb_manquement_infraction", "nb_en_attente"):
         if col not in work.columns:
             work[col] = 0
     work["_sort_res"] = work["nb_localisations"].fillna(0).astype(int)
@@ -264,6 +265,8 @@ def build_resultats_par_usager_domaine_pdf_rows(
         ("Manquement", "nb_manquement"),
         ("Infraction", "nb_infraction"),
     ]
+    if int(work["nb_manquement_infraction"].fillna(0).sum()) > 0:
+        res_field_cols.append(("Manq. et inf.", "nb_manquement_infraction"))
     if int(work["nb_en_attente"].fillna(0).sum()) > 0:
         res_field_cols.append(("En attente", "nb_en_attente"))
     res_cols = [label for label, _ in res_field_cols]

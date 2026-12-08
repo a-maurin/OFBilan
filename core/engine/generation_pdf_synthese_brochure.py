@@ -275,7 +275,7 @@ def _rollup_resultats_usager(
     work = df.copy()
 
     # Convertit les colonnes de comptage en entiers
-    for col in ("Conforme", "Infraction", "Manquement", "Autre_resultat", "Total"):
+    for col in ("Conforme", "Infraction", "Manquement", "Manquement et infraction", "Autre_resultat", "Total"):
         if col in work.columns:
             work[col] = work[col].astype(int)
 
@@ -288,6 +288,7 @@ def _rollup_resultats_usager(
         "Conforme": 0,
         "Infraction": 0,
         "Manquement": 0,
+        "Manquement et infraction": 0,
         "Autre_resultat": 0,
         "Total": 0,
     }
@@ -351,12 +352,13 @@ def _build_rows_resultats_brochure(tr: pd.DataFrame | None) -> list[list[str]]:
 
     strip_res = tr["resultat"].astype(str).str.strip()
     has_nc = strip_res.isin(["Non-conforme", "non_conforme"]).any()
-    if not has_nc and strip_res.isin(["Infraction", "Manquement"]).any():
+    if not has_nc and strip_res.isin(["Infraction", "Manquement", "Manquement et infraction"]).any():
         c_conf = int(tr.loc[strip_res == "Conforme", "nb"].sum()) if (strip_res == "Conforme").any() else 0
         c_inf = int(tr.loc[strip_res == "Infraction", "nb"].sum()) if (strip_res == "Infraction").any() else 0
         c_manq = int(tr.loc[strip_res == "Manquement", "nb"].sum()) if (strip_res == "Manquement").any() else 0
+        c_mi = int(tr.loc[strip_res == "Manquement et infraction", "nb"].sum()) if (strip_res == "Manquement et infraction").any() else 0
         c_att = int(tr.loc[strip_res == "En attente", "nb"].sum()) if (strip_res == "En attente").any() else 0
-        nc_tot = c_inf + c_manq
+        nc_tot = c_inf + c_manq + c_mi
         counts = [c_conf, nc_tot]
         rows_out = [["Conforme", str(c_conf), ""], ["Non-conforme", str(nc_tot), ""]]
         if c_att > 0:
@@ -1588,6 +1590,8 @@ def _generate_synthese_brochure_pdf(
             "Infraction": [int(x) for x in res_usager_plot["Infraction"].tolist()],
             "Manquement": [int(x) for x in res_usager_plot["Manquement"].tolist()],
         }
+        if "Manquement et infraction" in res_usager_plot.columns and int(res_usager_plot["Manquement et infraction"].sum()) > 0:
+            series["Manquement et infraction"] = [int(x) for x in res_usager_plot["Manquement et infraction"].tolist()]
         if "Autre_resultat" in res_usager_plot.columns and int(res_usager_plot["Autre_resultat"].sum()) > 0:
             series["En attente"] = [int(x) for x in res_usager_plot["Autre_resultat"].tolist()]
         chart_path = Path(

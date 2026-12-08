@@ -218,6 +218,55 @@ def safe_to_datetime(series: pd.Series) -> pd.Series:
     return res
 
 
+def _extract_dept_from_entite(series: pd.Series) -> pd.Series:
+    """Extrait le code département (01-95, 2A, 2B, 971-976) depuis ENTITE_ORIGINE_PROCEDURE."""
+    s = series.astype(str).str.strip().str.upper()
+    corse = s.str.extract(r"(?:^|[^0-9A-Z])(?:SD|OFB|DDT|DREAL)?\s*(2[AB])(?:[^0-9A-Z]|$)", expand=False)
+    dom = s.str.extract(r"(?:^|[^0-9A-Z])(?:SD|OFB|DDT|DREAL)?\s*(97[1-6])(?:[^0-9A-Z]|$)", expand=False)
+    metro = s.str.extract(r"(\d{2})", expand=False)
+    out = corse.fillna(dom).fillna(metro)
+    return out
+
+
+def _filter_entite_perimetre(
+    df: pd.DataFrame,
+    echelle: Optional[str],
+    code: Optional[str],
+) -> pd.DataFrame:
+    """Filtre un DataFrame PEJ ou PA selon echelle/code de façon identique avec ou sans cache."""
+    if df.empty or echelle is None or code is None or "ENTITE_ORIGINE_PROCEDURE" not in df.columns:
+        return df
+    from core.common.utilitaires_metier import get_bmi_filters, get_departements_pour_perimetre
+
+    echelle_norm = str(echelle).strip().lower()
+    if echelle_norm == "bmi":
+        bmi_filters = get_bmi_filters(code)
+        entite_pej_val = str(bmi_filters.get("entite_pej", code)).upper()
+        return df[
+            df["ENTITE_ORIGINE_PROCEDURE"]
+            .astype(str)
+            .str.upper()
+            .str.contains(entite_pej_val, case=True, na=False, regex=False)
+        ].copy()
+
+    dept_codes = get_departements_pour_perimetre(echelle, code)
+    if not dept_codes or "FR" in dept_codes:
+        return df
+
+    target_norm = {
+        str(d).strip().upper().zfill(2) if str(d).strip().isdigit() and len(str(d).strip()) < 2 else str(d).strip().upper()
+        for d in dept_codes
+    }
+    dept_extracted = _extract_dept_from_entite(df["ENTITE_ORIGINE_PROCEDURE"])
+    mask = dept_extracted.isin(target_norm)
+    if echelle_norm == "pnf":
+        pnf_mask = df["ENTITE_ORIGINE_PROCEDURE"].astype(str).str.upper().str.contains(
+            r"PNF|PARC|FORET", regex=True, na=False
+        )
+        mask = mask | pnf_mask
+    return df[mask].copy()
+
+
 def _filter_dept_series(df: pd.DataFrame, col: str, target_depts: Sequence[str]) -> pd.DataFrame:
     """Filtre un DataFrame en gérant la normalisation des codes départements (ex: 21, 21.0, 021)."""
     if df.empty or col not in df.columns or not target_depts or "FR" in target_depts:
@@ -542,11 +591,6 @@ def load_point_ctrl(
                 _save_disk_cache(root, raw_key, path_sig, df)
             _POINT_CTRL_RAW_CACHE[path] = df.copy()
 
-        # Filtre à posteriori par département
-        if target_depts is not None and "FR" not in target_depts:
-            if "num_depart" in df.columns:
-                df = _filter_dept_series(df, "num_depart", target_depts)
-        
         frames.append(df)
 
     if not frames:
@@ -587,6 +631,78 @@ def load_point_ctrl(
     return df_all
 
 
+def _sanitize_pej_dates(df: pd.DataFrame) -> pd.DataFrame:
+    """Valide les dates PEJ dans une plage réaliste, tente un rattrapage et journalise en agrégé."""
+    if df.empty:
+        return df
+
+    min_ts = pd.Timestamp("2015-01-01")
+    max_ts = pd.Timestamp.today().normalize() + pd.Timedelta(days=31)
+
+    date_cols = ("DATE_CONSTATATION", "DATE_OUVERTURE_PROCEDURE", "RECAP_DATE_INIT_PJ")
+    raw_prio = pd.Series(pd.NaT, index=df.index)
+    any_oob = pd.Series(False, index=df.index)
+
+    for col in date_cols:
+        if col in df.columns:
+            s = safe_to_datetime(df[col])
+            raw_prio = raw_prio.fillna(s)
+            oob = s.notna() & ((s < min_ts) | (s > max_ts))
+            any_oob = any_oob | oob
+            df[col] = s.where(~oob, pd.NaT)
+
+    df["DATE_REF"] = (
+        df["DATE_CONSTATATION"]
+        .fillna(df["DATE_OUVERTURE_PROCEDURE"])
+        .fillna(df["RECAP_DATE_INIT_PJ"])
+    )
+
+    if any_oob.any():
+        prio_oob = raw_prio.notna() & ((raw_prio < min_ts) | (raw_prio > max_ts))
+        nb_rattrapees = int((prio_oob & df["DATE_REF"].notna()).sum())
+        nb_ecartees = int((prio_oob & df["DATE_REF"].isna()).sum())
+        nb_total_oob = int(any_oob.sum())
+        logger.warning(
+            "PEJ : %d dossier(s) avec date hors bornes [%s..%s] — %d rattrapée(s) par une autre date valide, %d écartée(s) en NaT.",
+            nb_total_oob,
+            min_ts.strftime("%Y-%m-%d"),
+            max_ts.strftime("%Y-%m-%d"),
+            nb_rattrapees,
+            nb_ecartees,
+        )
+    return df
+
+
+def _deduplicate_pej(df: pd.DataFrame) -> pd.DataFrame:
+    """Dédoublonne les PEJ sur NUMERO_PROCEDURE (avec priorité aux dates valides) et repli sur DC_ID."""
+    if df.empty:
+        return df
+
+    out = df.copy()
+    if "DATE_REF" in out.columns:
+        out = out.sort_values("DATE_REF", ascending=False, na_position="last", kind="stable")
+
+    if "NUMERO_PROCEDURE" in out.columns:
+        num_proc = out["NUMERO_PROCEDURE"].astype(str).str.strip()
+        invalid_mask = out["NUMERO_PROCEDURE"].isna() | num_proc.str.upper().isin({"", "NAN", "NONE", "<NA>", "NAT"})
+        num_clean = num_proc.where(~invalid_mask, pd.NA)
+        out["_num_proc_norm"] = num_clean.str.upper()
+
+        has_num = out["_num_proc_norm"].notna()
+        df_with_num = out.loc[has_num].drop_duplicates(subset=["_num_proc_norm"], keep="first")
+        df_without_num = out.loc[~has_num]
+        if not df_without_num.empty and "DC_ID" in df_without_num.columns:
+            df_without_num = df_without_num[
+                df_without_num["DC_ID"].isna() | ~df_without_num.duplicated(subset=["DC_ID"], keep="first")
+            ]
+        out = pd.concat([df_with_num, df_without_num], ignore_index=False).sort_index()
+        out = out.drop(columns=["_num_proc_norm"], errors="ignore")
+    elif "DC_ID" in out.columns:
+        out = out[out["DC_ID"].isna() | ~out.duplicated(subset=["DC_ID"], keep="first")]
+
+    return out
+
+
 def load_pej(
     root: Path,
     echelle: Optional[str] = None,
@@ -600,11 +716,11 @@ def load_pej(
     ``DATE_REF`` (affichages / tris) ainsi que ``RECAP_DATE_INIT_PJ``.
 
     Le **décompte et le filtre de période** s'appuient sur la coalescence ``DATE_REF``
-    (qui priorise la date des faits, puis l'ouverture de procédure, puis la date d'initialisation).
+    (qui priorise la date des faits, puis l'ouverture de procédure, puis la date d'initialisation),
+    après bornage des dates aberrantes.
 
-    Si *dept_code* est fourni, les lignes sont restreintes à
-    ``ENTITE_ORIGINE_PROCEDURE == SD{dept_code}``, puis dédoublonnées par ``DC_ID``
-    (ligne la plus récente selon ``DATE_REF``).
+    Si *dept_code* est fourni, les lignes sont restreintes à l'entité correspondante,
+    puis dédoublonnées par ``NUMERO_PROCEDURE`` unique (repli sur ``DC_ID`` uniquement si absent).
 
     Les localisations ne sont pas dans l'ODS : les joindre via
     ``merge_pej_faits_locations`` sur la couche ``localisation_infrac_FAITS_*``.
@@ -621,25 +737,8 @@ def load_pej(
             fin_ts = pd.to_datetime(date_fin)
             df = filtre_periode(df, "DATE_REF", deb_ts, fin_ts)
         if echelle is not None and code is not None:
-            from core.common.utilitaires_metier import get_departements_pour_perimetre, get_bmi_filters
-            echelle_norm = str(echelle).strip().lower()
-            if echelle_norm == "bmi" and "ENTITE_ORIGINE_PROCEDURE" in df.columns:
-                bmi_filters = get_bmi_filters(code)
-                entite_pej_val = str(bmi_filters.get("entite_pej", code)).upper()
-                df = df[df["ENTITE_ORIGINE_PROCEDURE"].astype(str).str.upper().str.contains(entite_pej_val, case=True, na=False, regex=False)].copy()
-            elif echelle_norm != "bmi" and "ENTITE_ORIGINE_PROCEDURE" in df.columns:
-                dept_codes = get_departements_pour_perimetre(echelle, code)
-                if dept_codes and "FR" not in dept_codes:
-                    dept_extracted = df["ENTITE_ORIGINE_PROCEDURE"].astype(str).str.extract(r'(\d+)')[0]
-                    pnf_mask = df["ENTITE_ORIGINE_PROCEDURE"].astype(str).str.upper().str.contains(r'PNF|PARC|FORET', regex=True, na=False)
-                    df = df[dept_extracted.isin(dept_codes) | pnf_mask].copy()
-        if not df.empty and "DC_ID" in df.columns:
-            if "DATE_REF" in df.columns:
-                df = df.sort_values("DATE_REF", ascending=False)
-                df = df[df["DC_ID"].isna() | ~df.duplicated(subset=["DC_ID"], keep="first")]
-            else:
-                df = df[df["DC_ID"].isna() | ~df.duplicated(subset=["DC_ID"], keep="first")]
-        return df
+            df = _filter_entite_perimetre(df, echelle, code)
+        return _deduplicate_pej(df)
 
     sources = resolve_data_root(root) / "data" / "sources"
     prefix = "suivi_procedure_enq_judiciaire_"
@@ -648,14 +747,14 @@ def load_pej(
     sig = _compute_files_signature([path])
     is_national_full = (echelle is None or str(echelle).lower() == "national") and (code is None or code == "FR") and date_deb is None and date_fin is None
     if is_national_full:
-        cached_df = _load_disk_cache(root, "pej_national", sig)
+        cached_df = _load_disk_cache(root, "pej_national_v2", sig)
         if cached_df is not None:
-            return cached_df.copy()
+            return _deduplicate_pej(cached_df.copy())
 
     if path in _PEJ_RAW_CACHE:
         df = _PEJ_RAW_CACHE[path].copy()
     else:
-        raw_key = f"pej_raw_{path.stem}"
+        raw_key = f"pej_raw_v2_{path.stem}"
         cached_df = _load_disk_cache(root, raw_key, sig)
         if cached_df is not None:
             df = cached_df.copy()
@@ -678,25 +777,16 @@ def load_pej(
                     if cand in df.columns:
                         df["type_usager"] = df[cand]
                         break
-            df["DATE_CONSTATATION"] = safe_to_datetime(df["DATE_CONSTATATION"])
-            df["DATE_OUVERTURE_PROCEDURE"] = safe_to_datetime(df["DATE_OUVERTURE_PROCEDURE"])
-            
             has_recap_date = "RECAP_DATE_INIT_PJ" in df.columns
             if not has_recap_date:
                 df["RECAP_DATE_INIT_PJ"] = pd.NaT
-            else:
-                df["RECAP_DATE_INIT_PJ"] = safe_to_datetime(df["RECAP_DATE_INIT_PJ"])
-                
-            df["DATE_REF"] = (
-                df["DATE_CONSTATATION"]
-                .fillna(df["DATE_OUVERTURE_PROCEDURE"])
-                .fillna(df["RECAP_DATE_INIT_PJ"])
-            )
+
+            df = _sanitize_pej_dates(df)
             df.attrs["missing_recap_date"] = not has_recap_date
             _save_disk_cache(root, raw_key, sig, df)
         _PEJ_RAW_CACHE[path] = df.copy()
         if is_national_full:
-            _save_disk_cache(root, "pej_national", sig, df)
+            _save_disk_cache(root, "pej_national_v2", sig, df)
 
     if df.attrs.get("missing_recap_date") and date_deb is not None and date_fin is not None:
         raise KeyError(
@@ -709,26 +799,9 @@ def load_pej(
         df = filtre_periode(df, "DATE_REF", deb_ts, fin_ts)
 
     if echelle is not None and code is not None:
-        from core.common.utilitaires_metier import get_departements_pour_perimetre, get_bmi_filters
-        echelle_norm = str(echelle).strip().lower()
-        if echelle_norm == "bmi" and "ENTITE_ORIGINE_PROCEDURE" in df.columns:
-            bmi_filters = get_bmi_filters(code)
-            entite_pej_val = str(bmi_filters.get("entite_pej", code)).upper()
-            df = df[df["ENTITE_ORIGINE_PROCEDURE"].astype(str).str.upper().str.contains(entite_pej_val, case=True, na=False, regex=False)].copy()
-        elif echelle_norm != "bmi" and "ENTITE_ORIGINE_PROCEDURE" in df.columns:
-            dept_codes = get_departements_pour_perimetre(echelle, code)
-            if dept_codes and "FR" not in dept_codes:
-                dept_extracted = df["ENTITE_ORIGINE_PROCEDURE"].astype(str).str.extract(r'(\d+)')[0]
-                df = df[dept_extracted.isin(dept_codes)].copy()
+        df = _filter_entite_perimetre(df, echelle, code)
 
-    if not df.empty and "DC_ID" in df.columns:
-        if "DATE_REF" in df.columns:
-            df = df.sort_values("DATE_REF", ascending=False)
-            df = df[df["DC_ID"].isna() | ~df.duplicated(subset=["DC_ID"], keep="first")]
-        else:
-            df = df[df["DC_ID"].isna() | ~df.duplicated(subset=["DC_ID"], keep="first")]
-
-    return df
+    return _deduplicate_pej(df)
 
 
 def load_pa(
@@ -743,13 +816,12 @@ def load_pa(
     (suivi_procedure_administrative_YYYYMMDD.ods dans sources/) et prépare
     la colonne DATE_REF.
 
-    Si date_deb et date_fin sont fournis, filtre les lignes sur cette période.
+    Si echelle/code ou date_deb/date_fin sont fournis, filtre les lignes sur
+    ce périmètre et cette période (avec et sans cache session).
 
-    Localisation spatiale : ce classeur ne sert pas de référence pour placer
-    une PA dans le PNF. Pour un critère géographique, s'appuyer sur les
-    points de contrôle OSCEAN (load_point_ctrl) : effectifs et localisations
-    des PA alignés sur les contrôles dont resultat == « Manquement »
-    (voir ref/README_sources.md § 2.5bis).
+    Registre unifié : ce classeur constitue la source principale de l'Option A+,
+    complétée par les codes PA présents dans OSCEAN (``point_ctrl.code_pa``)
+    et absents de l'ODS via ``build_pa_unified``.
     """
     global _SESSION_CACHE
     if _SESSION_CACHE["active"] and _SESSION_CACHE["pa"] is not None:
@@ -762,18 +834,7 @@ def load_pa(
             fin_ts = pd.to_datetime(date_fin)
             df = filtre_periode(df, "DATE_REF", deb_ts, fin_ts)
         if echelle is not None and code is not None:
-            from core.common.utilitaires_metier import get_departements_pour_perimetre, get_bmi_filters
-            echelle_norm = str(echelle).strip().lower()
-            if echelle_norm == "bmi" and "ENTITE_ORIGINE_PROCEDURE" in df.columns:
-                bmi_filters = get_bmi_filters(code)
-                entite_pej_val = str(bmi_filters.get("entite_pej", code)).upper()
-                df = df[df["ENTITE_ORIGINE_PROCEDURE"].astype(str).str.upper().str.contains(entite_pej_val, case=True, na=False, regex=False)].copy()
-            elif echelle_norm != "bmi" and "ENTITE_ORIGINE_PROCEDURE" in df.columns:
-                dept_codes = get_departements_pour_perimetre(echelle, code)
-                if dept_codes and "FR" not in dept_codes:
-                    entity_sds = [f"SD{d}" for d in dept_codes]
-                    pnf_mask = df["ENTITE_ORIGINE_PROCEDURE"].astype(str).str.upper().str.contains(r'PNF|PARC|FORET', regex=True, na=False)
-                    df = df[df["ENTITE_ORIGINE_PROCEDURE"].astype(str).str.strip().isin(entity_sds) | pnf_mask].copy()
+            df = _filter_entite_perimetre(df, echelle, code)
         return df
 
     sources = resolve_data_root(root) / "data" / "sources"
@@ -815,6 +876,8 @@ def load_pa(
         deb_ts = pd.to_datetime(date_deb)
         fin_ts = pd.to_datetime(date_fin)
         df = filtre_periode(df, "DATE_REF", deb_ts, fin_ts)
+    if echelle is not None and code is not None:
+        df = _filter_entite_perimetre(df, echelle, code)
     return df
 
 

@@ -97,8 +97,10 @@ _KEYWORDS_ATTENTE = ("en attente", "attente")
 
 
 def _pie_segment_color(label: str, base_color: str) -> str:
-    """Associe une couleur spécifique à chaque catégorie (rouge pour infractions, gris pour attente)."""
+    """Associe une couleur spécifique à chaque catégorie (rouge pour infractions, orange pour mixte, gris pour attente)."""
     lbl = str(label).lower()
+    if "manquement" in lbl and "infraction" in lbl:
+        return "#F97316"
     if any(k in lbl for k in _KEYWORDS_INFRACTION):
         return COLOR_CHART_4
     if any(k in lbl for k in _KEYWORDS_ATTENTE):
@@ -814,6 +816,8 @@ def chart_bar_horizontal_stacked(
         lbl = str(label).lower()
         if str(label).strip().lower() == "en attente":
             color = COLOR_CHART_AUTRE_RESULTAT
+        elif "manquement" in lbl and "infraction" in lbl:
+            color = "#F97316"
         elif any(k in lbl for k in keywords_inf):
             color = COLOR_CHART_4
         elif any(k in lbl for k in _KEYWORDS_ATTENTE):

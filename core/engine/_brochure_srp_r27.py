@@ -312,18 +312,19 @@ def _generate_srp_r27_brochure_pdf(
     pie_panel = encadre_section(left_w, "Types d'usagers contrôlés", pie_body, builder.styles)
 
     # ── CALCUL ET AFFICHAGE DES PASTILLES DE RESULTATS ──
-    pct_conf, pct_manq, pct_inf = 85, 10, 5
+    pct_conf, pct_manq, pct_inf = 0, 0, 0
     res_df = tab_resultats if tab_resultats is not None and not tab_resultats.empty else tab_res_ctrl
     if res_df is not None and not res_df.empty and "nb" in res_df.columns and "resultat" in res_df.columns:
         clean_res = res_df["resultat"].astype(str).str.strip().str.replace(r"^Dont\s+", "", regex=True).str.strip()
         c_dict = dict(zip(clean_res, res_df["nb"]))
         n_conf = int(c_dict.get("Conforme", 0))
         n_manq = int(c_dict.get("Manquement", 0))
-        n_inf = int(c_dict.get("Infraction", 0))
-        n_tot = max(1, n_conf + n_manq + n_inf)
-        pct_conf = int(round(100.0 * n_conf / n_tot))
-        pct_manq = int(round(100.0 * n_manq / n_tot))
-        pct_inf = max(0, 100 - pct_conf - pct_manq)
+        n_inf = int(c_dict.get("Infraction", 0)) + int(c_dict.get("Manquement et infraction", 0))
+        n_tot = n_conf + n_manq + n_inf
+        if n_tot > 0:
+            pct_conf = int(round(100.0 * n_conf / n_tot))
+            pct_manq = int(round(100.0 * n_manq / n_tot))
+            pct_inf = max(0, 100 - pct_conf - pct_manq)
 
     pastilles_widget = BrochureResultatPastilles(right_w, nb_operations_controle, pct_conf, pct_manq, pct_inf)
 

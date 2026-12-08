@@ -66,9 +66,70 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
             _filter_pa,
             _filter_pve
         )
-        from core.common.utilitaires_metier import classify_resultat_controle_series, agg_effectifs_usagers
+        from core.common.utilitaires_metier import (
+            RESULTATS_NON_CONFORMES,
+            agg_effectifs_usagers,
+            build_pa_unified,
+            classify_resultat_controle_series,
+            count_operations_controle,
+        )
         from core.common.bilan_config import BilanConfig
         import pandas as pd
+        import unicodedata
+
+        def _match_type_usager(series: pd.Series, targets_lower: set[str]) -> pd.Series:
+            def _check(val: Any) -> bool:
+                if pd.isna(val):
+                    return False
+                s = str(val).strip().lower()
+                if not s or s in ("nan", "none", "<na>"):
+                    return False
+                return any(u in s for u in targets_lower)
+            return series.apply(_check)
+
+        def _norm_commune(val: Any) -> str:
+            if pd.isna(val):
+                return ""
+            s = str(val).strip().lower()
+            if not s or s in ("nan", "none", "<na>", "n.d."):
+                return ""
+            s = "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch))
+            s = s.replace("-", " ").replace("'", " ").replace("_", " ")
+            return " ".join(s.split())
+
+        def _filter_df_by_commune(
+            df: pd.DataFrame,
+            commune_query: str,
+            allowed_insee: set[str] | None = None,
+            allowed_dc_ids: set[str] | None = None,
+        ) -> pd.DataFrame:
+            if df.empty or not commune_query:
+                return df
+            q_norm = _norm_commune(commune_query)
+            if not q_norm:
+                return df
+            mask = pd.Series(False, index=df.index)
+            for col in (
+                "nom_commun", "nom_commune", "NOM_COM", "NOM_COM_FAITS",
+                "COMMUNE_LIB", "LIBELLE_COMMUNE_FAITS", "INF-COMMUNE", "commune", "COMMUNE",
+            ):
+                if col in df.columns:
+                    mask = mask | df[col].map(_norm_commune).str.contains(q_norm, regex=False, na=False)
+            if allowed_insee:
+                for col in ("insee_comm", "insee_commun", "insee_com", "INF-INSEE", "code_insee", "CODE_INSEE"):
+                    if col in df.columns:
+                        insee_s = (
+                            df[col].astype(str).str.strip()
+                            .str.replace(r"\.0$", "", regex=True)
+                            .str.zfill(5)
+                        )
+                        mask = mask | insee_s.isin(allowed_insee)
+            if allowed_dc_ids:
+                for col in ("DC_ID", "dc_id"):
+                    if col in df.columns:
+                        dc_s = df[col].astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
+                        mask = mask | dc_s.isin(allowed_dc_ids)
+            return df[mask].copy()
 
         profil = params.get("profil", "global")
         date_deb = params.get("date-deb")
@@ -139,9 +200,7 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
                 type_usager = [type_usager]
             tu_lower = {u.strip().lower() for u in type_usager if u.strip()}
             if tu_lower and "type_usager" in df_pts.columns:
-                df_pts = df_pts[df_pts["type_usager"].astype(str).str.strip().str.lower().apply(
-                    lambda val: any(u in str(val).lower() or str(val).lower() in u for u in tu_lower if str(val).strip())
-                )].copy()
+                df_pts = df_pts[_match_type_usager(df_pts["type_usager"], tu_lower)].copy()
 
         if domaines:
             if isinstance(domaines, str):
@@ -177,7 +236,7 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
             for r in resultats_filter:
                 r_lower = r.lower()
                 if "non-conforme" in r_lower or "infraction" in r_lower or "manquement" in r_lower:
-                    valeurs_reelles.extend(["Infraction", "Manquement"])
+                    valeurs_reelles.extend(list(RESULTATS_NON_CONFORMES))
                 elif "conforme" in r_lower:
                     valeurs_reelles.append("Conforme")
                 elif "attente" in r_lower:
@@ -187,10 +246,31 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
                 df_pts = df_pts[res_series.isin(valeurs_reelles)].copy()
 
         # Filtrage commune
-        if commune and not df_pts.empty and "nom_commun" in df_pts.columns:
-            df_pts = df_pts[df_pts["nom_commun"].astype(str).str.lower().str.contains(commune.lower(), na=False)].copy()
+        commune_insee_set: set[str] = set()
+        commune_dc_set: set[str] = set()
+        if commune and not df_pts.empty:
+            df_pts = _filter_df_by_commune(df_pts, str(commune))
+            if "insee_comm" in df_pts.columns:
+                commune_insee_set = {
+                    s for s in df_pts["insee_comm"].astype(str).str.strip().str.replace(r"\.0$", "", regex=True).str.zfill(5)
+                    if s and s not in ("00000", "00nan", "0None")
+                }
+            if "dc_id" in df_pts.columns:
+                commune_dc_set = {
+                    s for s in df_pts["dc_id"].astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
+                    if s and s.lower() not in ("", "nan", "none", "<na>")
+                }
 
-        total_controles = len(df_pts)
+        def _count_ops_explorer(df: pd.DataFrame) -> int:
+            if df.empty:
+                return 0
+            if "fc_id" in df.columns:
+                return count_operations_controle(df)
+            if "dc_id" in df.columns:
+                return int(df["dc_id"].dropna().nunique())
+            return len(df)
+
+        total_controles = _count_ops_explorer(df_pts)
 
         df_pej = pd.DataFrame()
         df_pa = pd.DataFrame()
@@ -203,9 +283,7 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
         if profile_cfg.get("pipeline") != "global":
             df_pej = _filter_pej(df_pej, profile_cfg, cfg_obj, df_pts)
         if type_usager and tu_lower and "type_usager" in df_pej.columns:
-            df_pej = df_pej[df_pej["type_usager"].astype(str).str.strip().str.lower().apply(
-                lambda val: any(u in str(val).lower() or str(val).lower() in u for u in tu_lower if str(val).strip())
-            )].copy()
+            df_pej = df_pej[_match_type_usager(df_pej["type_usager"], tu_lower)].copy()
         if domaines:
             td_lower = {d.strip().lower() for d in domaines if d.strip()}
             if td_lower and "DOMAINE" in df_pej.columns:
@@ -226,37 +304,32 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
                     df_pej = df_pej[df_pej[col_ta].astype(str).str.strip().str.lower().apply(
                         lambda val: any(t in str(val) for t in ta_lower)
                     )].copy()
+        if commune and not df_pej.empty:
+            from core.common.chargeurs_donnees import merge_pej_faits_locations
+            df_pej = merge_pej_faits_locations(df_pej, project_root, echelle, code, gdf_oscean=df_pts_unfiltered)
+            df_pej = _filter_df_by_commune(df_pej, str(commune), commune_insee_set, commune_dc_set)
         total_pej = len(df_pej)
 
-        # 4. Chargement et filtrage PA
+        # 4. Chargement et filtrage PA (Option A+ unifiée)
         log_debug(f"Début chargement PA (load_pa_flag={load_pa_flag})")
         df_pa = pd.DataFrame()
-        from core.common.utilitaires_metier import count_pa_induites_par_controles
         try:
-            df_pa = load_pa(project_root, echelle=echelle, code=code, date_deb=date_deb, date_fin=date_fin) if load_pa_flag else pd.DataFrame()
-            log_debug(f"PA chargées : {len(df_pa)} lignes")
+            df_pa_ods = load_pa(project_root, echelle=echelle, code=code, date_deb=date_deb, date_fin=date_fin) if load_pa_flag else pd.DataFrame()
+            log_debug(f"PA ODS chargées : {len(df_pa_ods)} lignes")
             if profile_cfg.get("pipeline") != "global":
-                df_pa = _filter_pa(df_pa, profile_cfg, cfg_obj, df_pts)
+                df_pa_ods = _filter_pa(df_pa_ods, profile_cfg, cfg_obj, df_pts)
+                df_pa = build_pa_unified(df_pa_ods, df_pts, root=project_root) if load_pa_flag else pd.DataFrame()
             else:
-                entity_sds = cfg_obj.entity_sds
-                if entity_sds and "ENTITE_ORIGINE_PROCEDURE" in df_pa.columns:
-                    df_pa = df_pa[df_pa["ENTITE_ORIGINE_PROCEDURE"].isin(entity_sds)].copy()
+                df_pa = build_pa_unified(df_pa_ods, df_pts_unfiltered, root=project_root) if load_pa_flag else pd.DataFrame()
                 from core.common.utilitaires_metier import resolve_type_usager_champ
                 usager_col = resolve_type_usager_champ(df_pa)
                 if type_usager and usager_col and tu_lower:
-                    df_pa = df_pa[df_pa[usager_col].astype(str).str.strip().str.lower().apply(
-                        lambda val: any(u in str(val).lower() or str(val).lower() in u for u in tu_lower if str(val).strip())
-                    )].copy()
-                if "DC_ID" in df_pa.columns:
-                    if "DATE_REF" in df_pa.columns:
-                        df_pa = df_pa.sort_values("DATE_REF", ascending=False).drop_duplicates(subset="DC_ID", keep="first")
-                    else:
-                        df_pa = df_pa.drop_duplicates(subset="DC_ID", keep="first")
-            if domaines:
+                    df_pa = df_pa[_match_type_usager(df_pa[usager_col], tu_lower)].copy()
+            if domaines and not df_pa.empty:
                 td_lower = {d.strip().lower() for d in domaines if d.strip()}
                 if td_lower and "DOMAINE" in df_pa.columns:
                     df_pa = df_pa[df_pa["DOMAINE"].astype(str).str.strip().str.lower().isin(td_lower)].copy()
-            if themes:
+            if themes and not df_pa.empty:
                 tt_lower = {t.strip().lower() for t in themes if t.strip()}
                 if tt_lower:
                     col_pa_theme = "THEME" if "THEME" in df_pa.columns else ("TYPE_ACTION" if "TYPE_ACTION" in df_pa.columns else None)
@@ -264,7 +337,7 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
                         df_pa = df_pa[df_pa[col_pa_theme].astype(str).str.strip().str.lower().apply(
                             lambda val: any(t in str(val) for t in tt_lower) if val else False
                         )].copy()
-            if types_action:
+            if types_action and not df_pa.empty:
                 ta_lower = {a.strip().lower() for a in types_action if a.strip()}
                 if ta_lower:
                     col_ta = "TYPE_ACTION" if "TYPE_ACTION" in df_pa.columns else ("THEME" if "THEME" in df_pa.columns else None)
@@ -272,7 +345,9 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
                         df_pa = df_pa[df_pa[col_ta].astype(str).str.strip().str.lower().apply(
                             lambda val: any(t in str(val) for t in ta_lower)
                         )].copy()
-            total_pa = count_pa_induites_par_controles(df_pts)
+            if commune and not df_pa.empty:
+                df_pa = _filter_df_by_commune(df_pa, str(commune), commune_insee_set, commune_dc_set)
+            total_pa = len(df_pa)
         except Exception as e:
             import logging
             logging.getLogger(__name__).error(f"Erreur chargement/filtrage PA: {e}")
@@ -286,7 +361,15 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
 
             if profile_cfg.get("pipeline") != "global":
                 df_pve = _filter_pve(df_pve, profile_cfg)
-            if themes:
+            # PVe ne comporte pas de champ type_usager : un filtre usager actif exclut les PVe
+            if type_usager and tu_lower:
+                df_pve = df_pve.iloc[0:0].copy()
+            if domaines and not df_pve.empty:
+                td_lower = {d.strip().lower() for d in domaines if d.strip()}
+                col_pve_dom = next((c for c in ("DOMAINE", "domaine", "domaine_snc", "DOMAINE_SNC") if c in df_pve.columns), None)
+                if td_lower and col_pve_dom:
+                    df_pve = df_pve[df_pve[col_pve_dom].astype(str).str.strip().str.lower().isin(td_lower)].copy()
+            if themes and not df_pve.empty:
                 tt_lower = {t.strip().lower() for t in themes if t.strip()}
                 if tt_lower:
                     col_pve_theme = "theme" if "theme" in df_pve.columns else ("THEME" if "THEME" in df_pve.columns else None)
@@ -294,7 +377,7 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
                         df_pve = df_pve[df_pve[col_pve_theme].astype(str).str.strip().str.lower().apply(
                             lambda val: any(t in str(val) for t in tt_lower) if val else False
                         )].copy()
-            if types_action:
+            if types_action and not df_pve.empty:
                 ta_lower = {a.strip().lower() for a in types_action if a.strip()}
                 if ta_lower:
                     col_ta = "type_action" if "type_action" in df_pve.columns else ("THEME" if "THEME" in df_pve.columns else ("type_actio" if "type_actio" in df_pve.columns else ("INF-TYP-INF-STAT-LIB" if "INF-TYP-INF-STAT-LIB" in df_pve.columns else None)))
@@ -302,6 +385,8 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
                         df_pve = df_pve[df_pve[col_ta].astype(str).str.strip().str.lower().apply(
                             lambda val: any(t in str(val) for t in ta_lower)
                         )].copy()
+            if commune and not df_pve.empty:
+                df_pve = _filter_df_by_commune(df_pve, str(commune), commune_insee_set)
 
             total_pve = len(df_pve)
         except Exception as e:
@@ -355,9 +440,10 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
             df_pa = filter_by_agent_service(df_pa, agent_cols + ["ENTITE_ORIGINE_PROCEDURE"], agent_service, profile_cfg)
             df_pve = filter_by_agent_service(df_pve, agent_cols + ["UNITE_LIBELLE", "UNITE", "unite"], agent_service, profile_cfg)
 
-        total_controles = len(df_pts)
+        total_controles = _count_ops_explorer(df_pts)
+        total_localisations = len(df_pts)
         total_pej = len(df_pej)
-        total_pa = count_pa_induites_par_controles(df_pts)
+        total_pa = len(df_pa)
         total_pve = len(df_pve)
 
         # 5. Calcul des répartitions statistiques (Combiné sur toutes les sources activées)
@@ -365,7 +451,7 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
         if "resultat" in df_pts.columns and not df_pts.empty:
             res_series = classify_resultat_controle_series(df_pts["resultat"])
             results_counts["Conforme"] = int((res_series == "Conforme").sum())
-            results_counts["Non-conforme"] = int(res_series.isin(["Infraction", "Manquement"]).sum())
+            results_counts["Non-conforme"] = int(res_series.isin(RESULTATS_NON_CONFORMES).sum())
             results_counts["En attente"] = int((res_series == "En attente").sum())
 
         usagers_counts = {}
@@ -386,33 +472,53 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
         def get_dept_series(df):
             if df.empty:
                 return pd.Series(dtype=str)
-            
-            dept_s = pd.Series(index=df.index, dtype=str)
-            
+
+            def _norm_dept_code(val):
+                if pd.isna(val):
+                    return None
+                s = str(val).strip().upper().split(".")[0]
+                if not s or s in ("NAN", "NONE", "<NA>"):
+                    return None
+                if s in ("2A", "2B"):
+                    return s
+                if s.isdigit():
+                    if len(s) >= 3 and s.startswith("97"):
+                        return s[:3]
+                    return s.zfill(2)[:2]
+                return s
+
+            def _norm_insee_dept(val):
+                if pd.isna(val):
+                    return None
+                s = str(val).strip().upper().split(".")[0]
+                if not s or s in ("NAN", "NONE", "<NA>"):
+                    return None
+                if s.startswith(("2A", "2B")):
+                    return s[:2]
+                s5 = s.zfill(5)
+                if s5.startswith("97") and len(s5) >= 3:
+                    return s5[:3]
+                return s5[:2]
+
+            dept_s = pd.Series(index=df.index, dtype=object)
+
             # 1) Fallback prioritaire : si num_depart est dispo
             for c in ["num_depart", "dept", "code_dept", "DEPT", "departement", "DEP", "DPT", "CODE_DEP"]:
                 if c in df.columns:
-                    s = df[c].astype(str).str.strip()
-                    s = s.where(s.notna() & (s.str.lower() != "nan") & (s != ""), None)
-                    s = s.apply(lambda x: str(x).split(".")[0] if pd.notna(x) else x)
-                    dept_s = dept_s.fillna(s.str.zfill(2).str[:2])
+                    dept_s = dept_s.fillna(df[c].map(_norm_dept_code))
                     break
-                    
+
             for c in ["ENTITE_ORIGINE_PROCEDURE", "entite_origine_procedure"]:
                 if c in df.columns:
-                    s = df[c].astype(str).str.extract(r'(\d+)')[0]
-                    s = s.where(s.notna() & (s.str.lower() != "nan"), None)
-                    dept_s = dept_s.fillna(s.str.zfill(2).str[:2])
+                    from core.common.chargeurs_donnees import _extract_dept_from_entite
+                    ent_dept = _extract_dept_from_entite(df[c]).map(_norm_dept_code)
+                    dept_s = dept_s.fillna(ent_dept)
                     break
-                    
+
             # 2) Priorité INSEE : écrase si présent (vrai lieu géographique)
             for c in ["insee_comm", "insee_commun", "insee_com", "INF-INSEE"]:
                 if c in df.columns:
-                    s = df[c].astype(str).str.strip()
-                    s = s.where(s.notna() & (s.str.lower() != "nan") & (s != ""), None)
-                    s = s.apply(lambda x: str(x).split(".")[0] if pd.notna(x) else x)
-                    insee_dept = s.str.zfill(5).str[:2]
-                    # on remplace si l'INSEE donne une info
+                    insee_dept = df[c].map(_norm_insee_dept)
                     dept_s = insee_dept.fillna(dept_s)
                     break
 
@@ -492,7 +598,7 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
             for month in range(1, 13):
                 mask_month = dt_series.dt.month == month
                 monthly_controls[month - 1] += int(mask_month.sum())
-                monthly_infractions[month - 1] += int((mask_month & res_series.isin(["Infraction", "Manquement"])).sum())
+                monthly_infractions[month - 1] += int((mask_month & res_series.isin(RESULTATS_NON_CONFORMES)).sum())
         
         def add_infractions(df, cols_date):
             if df.empty: return
@@ -531,6 +637,7 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
                     continue
 
                 points.append({
+                    "fc_id": str(row.get("fc_id", "")).strip() if pd.notna(row.get("fc_id")) else "",
                     "dc_id": str(dc_val).strip() if pd.notna(dc_val) else "",
                     "date_ctrl": str(date_val)[:10] if pd.notna(date_val) else "",
                     "resultat": str(res_val).strip() if pd.notna(res_val) else "",
@@ -695,7 +802,40 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
                 print(f"Exception merging pej faits: {e}")
                 pass
         
-        procedures.extend(_pts_to_proc(df_pts, "code_pa", "PA"))
+        if not df_pa.empty:
+            df_pa_map = df_pa.dropna(subset=["x", "y"]).copy() if ("x" in df_pa.columns and "y" in df_pa.columns) else df_pa.iloc[0:0].copy()
+            if not df_pa_map.empty:
+                df_pa_map["_code_dept_calc"] = get_dept_series(df_pa_map)
+                col_insee_pa = next((c for c in ("insee_comm", "insee_com", "code_insee", "INSEE_COM") if c in df_pa_map.columns), None)
+                col_com_pa = next((c for c in ("nom_commun", "nom_commune", "NOM_COM", "commune") if c in df_pa_map.columns), None)
+                col_ta_pa = next((c for c in ("TYPE_ACTION", "type_action", "type_actio") if c in df_pa_map.columns), None)
+                for r in df_pa_map.to_dict("records"):
+                    dept_calc = str(r.get("_code_dept_calc", "")).strip()
+                    code_dept_pa = "" if dept_calc in ("N/A", "nan", "None") else dept_calc
+                    insee_pa = str(r.get(col_insee_pa, "")).strip() if col_insee_pa and pd.notna(r.get(col_insee_pa)) else ""
+                    if insee_pa in ("N/A", "nan", "None", "<NA>"):
+                        insee_pa = ""
+                    try:
+                        x_val = float(r["x"])
+                        y_val = float(r["y"])
+                    except (ValueError, TypeError):
+                        continue
+                    procedures.append({
+                        "type": "PA",
+                        "dc_id": str(r.get("DC_ID", "")).strip() if pd.notna(r.get("DC_ID")) else "",
+                        "date_ctrl": str(r.get("DATE_REF", ""))[:10] if pd.notna(r.get("DATE_REF")) else "",
+                        "resultat": "Manquement (PA)",
+                        "domaine": str(r.get("DOMAINE", "")).strip() if pd.notna(r.get("DOMAINE")) else "",
+                        "theme": str(r.get("THEME", "")).strip() if pd.notna(r.get("THEME")) else "",
+                        "type_action": str(r.get(col_ta_pa, "Non renseigné")).strip() if col_ta_pa and pd.notna(r.get(col_ta_pa)) else "Non renseigné",
+                        "type_usager": str(r.get("type_usager", "Non renseigné")).strip() if pd.notna(r.get("type_usager")) else "Non renseigné",
+                        "nom_commun": str(r.get(col_com_pa, "")).strip() if col_com_pa and pd.notna(r.get(col_com_pa)) else "",
+                        "code_dept": code_dept_pa,
+                        "code_insee": insee_pa,
+                        "precision_loc": "Point de contrôle rattaché",
+                        "x": x_val,
+                        "y": y_val,
+                    })
 
         # PVe : load_pve() enrichit déjà avec x/y via centroïdes communaux
         if not df_pve.empty:
@@ -944,6 +1084,7 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
         response_data = {
             "stats": {
                 "total_controles": int(total_controles),
+                "total_localisations": int(total_localisations),
                 "total_usagers_controles": int(total_usagers_controles),
                 "total_pej": int(total_pej),
                 "mapped_pej": int(pej_mapped_count),

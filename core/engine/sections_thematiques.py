@@ -302,12 +302,15 @@ def _pdf_section_activite_par_types_usagers(
     rb = results.get("res_bilan_par_type_usager")
     if rb is not None and not rb.empty:
         labels = [str(x) for x in rb["type_usager"].tolist()]
+        has_manq_inf = "Manquement et infraction" in rb.columns and int(rb["Manquement et infraction"].sum()) > 0
         series: dict[str, list[int]] = {
             "Conforme": [int(x) for x in rb["Conforme"].tolist()],
             "Infraction": [int(x) for x in rb["Infraction"].tolist()],
             "Manquement": [int(x) for x in rb["Manquement"].tolist()],
         }
-        # « En attente » : résultat OSCEAN hors Conforme/Infraction/Manquement
+        if has_manq_inf:
+            series["Manquement et infraction"] = [int(x) for x in rb["Manquement et infraction"].tolist()]
+        # « En attente » : résultat OSCEAN hors Conforme/Infraction/Manquement/Manquement et infraction
         # (à ne pas confondre avec le type d'usager « Autre » sur l'axe Y).
         if int(rb["Autre_resultat"].sum()) > 0:
             series["En attente"] = [int(x) for x in rb["Autre_resultat"].tolist()]
@@ -332,6 +335,7 @@ def _pdf_section_activite_par_types_usagers(
             rb["Conforme"].sum()
             + rb["Infraction"].sum()
             + rb["Manquement"].sum()
+            + (rb["Manquement et infraction"].sum() if has_manq_inf else 0)
             + rb["Autre_resultat"].sum()
         ) or 1.0
         tbl_res = [
@@ -343,6 +347,11 @@ def _pdf_section_activite_par_types_usagers(
                 "% infraction",
                 "Manquement",
                 "% manquement",
+                *(
+                    ["Manq. et inf.", "% manq. et inf."]
+                    if has_manq_inf
+                    else []
+                ),
                 *(
                     ["En attente", "% en attente"]
                     if has_autre
@@ -356,10 +365,13 @@ def _pdf_section_activite_par_types_usagers(
             c = int(row["Conforme"])
             i = int(row["Infraction"])
             m = int(row["Manquement"])
+            mi = int(row["Manquement et infraction"]) if has_manq_inf else 0
             a = int(row["Autre_resultat"]) if has_autre else 0
-            t = c + i + m + a
+            t = c + i + m + mi + a
             if t > 0:
                 parts = [c, i, m]
+                if has_manq_inf:
+                    parts.append(mi)
                 if has_autre:
                     parts.append(a)
                 pct_row = int_percents_largest_remainder(parts)
@@ -370,12 +382,18 @@ def _pdf_section_activite_par_types_usagers(
                 k += 1
                 pc_m = f"{pct_row[k]} %"
                 k += 1
+                if has_manq_inf:
+                    pc_mi = f"{pct_row[k]} %"
+                    k += 1
+                else:
+                    pc_mi = ""
                 if has_autre:
                     pc_a = f"{pct_row[k]} %"
                 else:
                     pc_a = ""
             else:
                 pc_c = pc_i = pc_m = "n.d."
+                pc_mi = ""
                 pc_a = ""
             row_cells = [
                 str(row["type_usager"]),
@@ -386,6 +404,8 @@ def _pdf_section_activite_par_types_usagers(
                 str(m),
                 pc_m,
             ]
+            if has_manq_inf:
+                row_cells.extend([str(mi), pc_mi])
             if has_autre:
                 row_cells.extend([str(a), pc_a])
             row_cells.extend([str(t), _pct_table_cell(t, total_global)])

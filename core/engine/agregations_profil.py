@@ -45,20 +45,19 @@ from core.common.chargeurs_donnees import (
     load_communes_noms,
 )
 from core.common.utilitaires_metier import (
+    RESULTATS_NON_CONFORMES,
     agg_effectifs_usagers,
     agg_effectifs_usagers_par_domaine,
     agg_procedures_dossiers_par_domaine,
     agg_resultat_counts_par_type_usager,
     agg_resultat_effectifs_par_type_usager,
+    build_pa_unified,
     build_tab_resultats,
     build_tab_resultats_controles,
     classify_resultat_controle_series,
     count_multi_usager_controles,
     count_controles_non_conformes_oscean,
-    count_pa_induites_par_controles,
     count_operations_controle,
-    filter_points_induisant_pa,
-    points_as_pa_lignes,
 )
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -143,7 +142,7 @@ def _resultats_par_domaine_pour_pdf(pt: pd.DataFrame) -> pd.DataFrame:
     for dom, g in gdf.groupby("_d", sort=False):
         m = g["_r"]
         n_c = int(m.eq("Conforme").sum())
-        n_nc = int(m.isin(["Infraction", "Manquement"]).sum())
+        n_nc = int(m.isin(RESULTATS_NON_CONFORMES).sum())
         n_a = int(m.eq("En attente").sum())
         rows.append(
             {
@@ -281,6 +280,7 @@ def analyse_controles_global(
                 "Conforme",
                 "Infraction",
                 "Manquement",
+                "Manquement et infraction",
                 "Autre_resultat",
                 "Total",
             ]
@@ -316,23 +316,10 @@ def analyse_pej_pa_global(
 
     echelle = str(echelle).strip() or "departement"
     code = str(code).strip() or "21"
-    from core.common.utilitaires_metier import get_departements_pour_perimetre
-    dept_codes = get_departements_pour_perimetre(echelle, code)
-    sd_list = [f"SD{c}" for c in dept_codes] if dept_codes and "FR" not in dept_codes else []
-    if "ENTITE_ORIGINE_PROCEDURE" in pej.columns:
-        if echelle.lower() == "bmi":
-            pej_dept = pej.copy()
-        else:
-            pej_dept = pej[pej["ENTITE_ORIGINE_PROCEDURE"].astype(str).str.strip().isin(sd_list)].copy() if sd_list else pej.copy()
-    else:
-        pej_dept = pej.copy()
-    if "DATE_REF" in pej_dept.columns:
-        pej_dept = pej_dept.sort_values("DATE_REF", ascending=False)
-        pej_dept = pej_dept[pej_dept["DC_ID"].isna() | ~pej_dept.duplicated(subset=["DC_ID"], keep="first")].copy()
-    else:
-        pej_dept = pej_dept[pej_dept["DC_ID"].isna() | ~pej_dept.duplicated(subset=["DC_ID"], keep="first")].copy()
+    from core.common.chargeurs_donnees import _deduplicate_pej, _filter_entite_perimetre, merge_pej_faits_locations
+    pej_dept = _filter_entite_perimetre(pej.copy(), echelle, code)
+    pej_dept = _deduplicate_pej(pej_dept)
 
-    from core.common.chargeurs_donnees import merge_pej_faits_locations
     pej_dept = merge_pej_faits_locations(pej_dept, root, echelle, code, gdf_faits=gdf_faits)
 
     def _col_or_fallback(df: pd.DataFrame, name: str, fallback: str) -> pd.Series:
@@ -399,7 +386,7 @@ def analyse_pej_pa_global(
             pej_detail["commune"] = pej_detail["commune"].fillna("n.d.")
         pej_detail.to_csv(out_dir / "pej_detail.csv", sep=";", index=False)
 
-    pa_lignes = points_as_pa_lignes(point)
+    pa_lignes = build_pa_unified(pa, point, root=root)
 
     pa_par_domaine = (
         pa_lignes.groupby(_col_or_fallback(pa_lignes, "DOMAINE", "Hors domaine"))
@@ -419,13 +406,12 @@ def analyse_pej_pa_global(
     pa_par_theme.columns = ["theme", "nb_pa"]
     pa_par_theme.to_csv(out_dir / "pa_global_par_theme.csv", sep=";", index=False)
 
-    nb_pa = count_pa_induites_par_controles(point)
+    nb_pa = len(pa_lignes)
     pd.DataFrame([{"nb_pa_global": nb_pa}]).to_csv(out_dir / "pa_global_resume.csv", sep=";", index=False)
 
     if not is_externe:
-        point_pa = filter_points_induisant_pa(point)
         pa_detail = _build_global_proc_detail(
-            point_pa, "PA", ["dc_id", "numero"], ["date_ctrl", "date"], ["nom_commune", "commune", "COMMUNE_LIB", "LIBELLE_COMMUNE_FAITS"], ["theme", "thematique"], ["DOMAINE", "domaine"]
+            pa_lignes, "PA", ["code_pa", "CODE_PA", "DC_ID", "dc_id"], ["DATE_REF", "date_ctrl"], ["nom_commun", "nom_commune", "COMMUNE_LIB", "LIBELLE_COMMUNE_FAITS"], ["THEME", "theme", "thematique"], ["DOMAINE", "domaine"]
         )
         pa_detail.to_csv(out_dir / "pa_detail.csv", sep=";", index=False)
 
@@ -476,12 +462,19 @@ def analyse_pve_global(
             .reset_index()
         )
         natinf_ref = load_natinf_ref(_ROOT)
-        pve_par_natinf["numero_natinf"] = pve_par_natinf["natinf"].astype(str).str.extract(r"(\d+)", expand=False)
+        pve_par_natinf["numero_natinf"] = (
+            pve_par_natinf["natinf"].astype(str).str.extract(r"(\d+)", expand=False).fillna("").str.strip().str.lstrip("0")
+        )
         if not natinf_ref.empty:
-            pve_par_natinf = pve_par_natinf.merge(natinf_ref, on="numero_natinf", how="left")
+            natinf_ref_clean = natinf_ref.copy()
+            natinf_ref_clean["numero_natinf"] = (
+                natinf_ref_clean["numero_natinf"].astype(str).str.strip().str.lstrip("0")
+            )
+            natinf_ref_clean = natinf_ref_clean.drop_duplicates(subset=["numero_natinf"], keep="first")
+            pve_par_natinf = pve_par_natinf.merge(natinf_ref_clean, on="numero_natinf", how="left")
         df_conc = load_concordance_natinf_snc(_ROOT)
         if not df_conc.empty:
-            pve_par_natinf["numero_natinf_clean"] = pve_par_natinf["numero_natinf"].fillna("").astype(str).str.strip().str.lstrip("0")
+            pve_par_natinf["numero_natinf_clean"] = pve_par_natinf["numero_natinf"]
             pve_par_natinf = pve_par_natinf.merge(
                 df_conc[["numero_natinf", "domaine_snc", "theme_snc", "action_snc"]],
                 left_on="numero_natinf_clean",

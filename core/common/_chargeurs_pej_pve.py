@@ -115,6 +115,7 @@ def load_concordance_natinf_snc(root: Path) -> pd.DataFrame:
             df = pd.read_csv(path, sep=sep, dtype=str, encoding="utf-8", on_bad_lines="skip")
             if "numero_natinf" in df.columns:
                 df["numero_natinf"] = df["numero_natinf"].astype(str).str.strip().str.lstrip("0")
+                df = df[df["numero_natinf"] != ""].drop_duplicates(subset=["numero_natinf"], keep="first").reset_index(drop=True)
                 return df
         except Exception:
             continue
@@ -129,48 +130,74 @@ def enrich_pve_positions_from_pnf_commune_centroids(
 ) -> pd.DataFrame:
     """
     Attache des coordonnées WGS84 fiables aux PVe : jointure ``INF-INSEE`` avec
-    ``ref/programme/sig/communes_pnf/communes_PNF_centroides.shp`` (colonnes ``long_centr`` /
-    ``lat_centro`` en degrés).
+    la couche complète des 127 communes PNF (centroïdes calculés en EPSG:2154 puis
+    reprojetés en EPSG:4326), ou repli sur ``communes_PNF_centroides.shp``.
     """
     lg = log or logger
     if df is None or df.empty or "INF-INSEE" not in df.columns:
         return df
 
-    shp = ref_programme(root) / "sig" / "communes_pnf" / "communes_PNF_centroides.shp"
-    if not shp.exists():
-        lg.debug(
-            "Centroïdes communes PNF absents (%s) — coordonnées PVe non dérivées du référentiel.",
-            shp,
+    cd_mod = _cd()
+    shp_127 = cd_mod.get_pnf_127_communes_aoa_shp_path(root)
+    shp_fallback = ref_programme(root) / "sig" / "communes_pnf" / "communes_PNF_centroides.shp"
+
+    cen_small = None
+    if shp_127.exists():
+        try:
+            cen = cd_mod.gpd.read_file(shp_127)
+            insee_col = next((c for c in ("CODE_INSEE", "INSEE_COM", "insee_comm") if c in cen.columns), None)
+            if not cen.empty and insee_col is not None and "geometry" in cen.columns:
+                if cen.crs is None:
+                    cen = cen.set_crs(epsg=2154)
+                elif not cen.crs.is_projected:
+                    cen = cen.to_crs(epsg=2154)
+                pts_wgs84 = cen.geometry.centroid.to_crs(epsg=4326)
+                cen_small = pd.DataFrame(
+                    {
+                        "INSEE_COM": cen[insee_col]
+                        .astype(str)
+                        .str.extract(r"(\d{1,5})", expand=False)
+                        .fillna("")
+                        .str.zfill(5),
+                        "_lon_cent": pts_wgs84.x,
+                        "_lat_cent": pts_wgs84.y,
+                    }
+                )
+        except Exception as e:
+            lg.warning("Lecture couche 127 communes PNF impossible (%s) : %s", shp_127, e)
+            cen_small = None
+
+    if cen_small is None:
+        if not shp_fallback.exists():
+            lg.debug(
+                "Centroïdes communes PNF absents (%s / %s) — coordonnées PVe non dérivées du référentiel.",
+                shp_127,
+                shp_fallback,
+            )
+            return df
+        try:
+            cen = cd_mod.gpd.read_file(shp_fallback)
+        except Exception as e:
+            lg.warning("Lecture centroïdes PNF impossible (%s) : %s", shp_fallback, e)
+            return df
+        if cen.empty or "INSEE_COM" not in cen.columns:
+            return df
+        lon_col = "long_centr" if "long_centr" in cen.columns else None
+        lat_col = "lat_centro" if "lat_centro" in cen.columns else None
+        if lon_col is None or lat_col is None:
+            lg.warning("Shapefile centroïdes PNF : colonnes long_centr / lat_centro introuvables.")
+            return df
+        cen_small = cen[["INSEE_COM", lon_col, lat_col]].copy()
+        cen_small["INSEE_COM"] = (
+            cen_small["INSEE_COM"]
+            .astype(str)
+            .str.extract(r"(\d{1,5})", expand=False)
+            .fillna("")
+            .str.zfill(5)
         )
-        return df
+        cen_small = cen_small.rename(columns={lon_col: "_lon_cent", lat_col: "_lat_cent"})
 
-    try:
-        cen = _cd().gpd.read_file(shp)
-    except Exception as e:
-        lg.warning("Lecture centroïdes PNF impossible (%s) : %s", shp, e)
-        return df
-
-    if cen.empty or "INSEE_COM" not in cen.columns:
-        return df
-
-    lon_col = "long_centr" if "long_centr" in cen.columns else None
-    lat_col = "lat_centro" if "lat_centro" in cen.columns else None
-    if lon_col is None or lat_col is None:
-        lg.warning(
-            "Shapefile centroïdes PNF : colonnes long_centr / lat_centro introuvables."
-        )
-        return df
-
-    cen_small = cen[["INSEE_COM", lon_col, lat_col]].copy()
-    cen_small["INSEE_COM"] = (
-        cen_small["INSEE_COM"]
-        .astype(str)
-        .str.extract(r"(\d{1,5})", expand=False)
-        .fillna("")
-        .str.zfill(5)
-    )
-    cen_small = cen_small.drop_duplicates(subset=["INSEE_COM"], keep="first")
-    cen_small = cen_small.rename(columns={lon_col: "_lon_cent", lat_col: "_lat_cent"})
+    cen_small = cen_small[cen_small["INSEE_COM"] != "00000"].drop_duplicates(subset=["INSEE_COM"], keep="first")
 
     out = df.copy()
     out["_insee_pve"] = (
@@ -371,7 +398,18 @@ def load_pve(
                 if not df_conc.empty:
                     nat_col = next((c for c in df.columns if any(k in c.upper() for k in ["NATINF", "INF-NATINF", "NUMERO_NATINF", "CODE_NATINF"])), None)
                     if nat_col:
+                        df_conc = df_conc.drop_duplicates(subset=["numero_natinf"], keep="first")
                         df["numero_natinf_clean"] = df[nat_col].astype(str).str.extract(r'(\d+)', expand=False).fillna("").str.lstrip("0")
+                        known_natinfs = set(df_conc["numero_natinf"].dropna().astype(str))
+                        missing_natinfs = sorted(
+                            {c for c in df["numero_natinf_clean"].dropna().astype(str) if c and c not in known_natinfs}
+                        )
+                        if missing_natinfs:
+                            logger.warning(
+                                "PVe : %d code(s) NATINF absent(s) de concordance_natinf_snc.csv : %s",
+                                len(missing_natinfs),
+                                ", ".join(missing_natinfs[:25]) + ("..." if len(missing_natinfs) > 25 else ""),
+                            )
                         df = df.merge(df_conc, left_on="numero_natinf_clean", right_on="numero_natinf", how="left")
 
                         orig_dom = df["DOMAINE"].fillna("Hors domaine") if "DOMAINE" in df.columns else "Hors domaine"
@@ -422,6 +460,7 @@ def load_pve(
             if not df_conc.empty:
                 nat_col = next((c for c in df.columns if any(k in c.upper() for k in ["NATINF", "INF-NATINF", "NUMERO_NATINF", "CODE_NATINF"])), None)
                 if nat_col:
+                    df_conc = df_conc.drop_duplicates(subset=["numero_natinf"], keep="first")
                     df["numero_natinf_clean"] = df[nat_col].astype(str).str.strip().str.lstrip("0")
                     df = df.merge(df_conc, left_on="numero_natinf_clean", right_on="numero_natinf", how="left")
 
@@ -478,8 +517,17 @@ def load_pej_non_localises(root: Path) -> pd.DataFrame:
     for base_dir in candidates:
         if base_dir.exists():
             try:
-                path = cd._find_latest_dated_file(base_dir, "infrac_FAITS_non_localises_", (".csv",))
-                return pd.read_csv(path, sep=";", encoding="latin-1", on_bad_lines="skip")
+                best_path = None
+                best_date = ""
+                for p in base_dir.glob("infrac_*FAITS_non_localises_*.csv"):
+                    m = re.search(r"(\d{8})", p.stem)
+                    d_str = m.group(1) if m else ""
+                    if best_path is None or d_str > best_date:
+                        best_path = p
+                        best_date = d_str
+                if best_path is None:
+                    best_path = cd._find_latest_dated_file(base_dir, "infrac_FAITS_non_localises_", (".csv",))
+                return pd.read_csv(best_path, sep=";", encoding="latin-1", on_bad_lines="skip")
             except FileNotFoundError:
                 continue
             except Exception as e:
@@ -559,22 +607,25 @@ def merge_pej_faits_locations(
             from core.common.utilitaires_metier import get_departements_pour_perimetre
             dept_codes = get_departements_pour_perimetre(echelle, code)
             if dept_codes and "FR" not in dept_codes:
-                dept_set = {str(d).strip().zfill(2) for d in dept_codes}
+                dept_set = {
+                    str(d).strip().upper().zfill(2) if str(d).strip().isdigit() and len(str(d).strip()) < 2 else str(d).strip().upper()
+                    for d in dept_codes
+                }
+                bmi_entite = None
                 if str(echelle).strip().lower() == "bmi":
                     from core.common.utilitaires_metier import get_bmi_filters
                     bmi_filters = get_bmi_filters(code)
-                    dept_set.add(str(bmi_filters.get("entite_pej", code)).upper())
+                    bmi_entite = str(bmi_filters.get("entite_pej", code)).upper()
 
                 def _match_sd_entite(val):
                     if pd.isna(val):
                         return False
                     v_str = str(val).strip().upper()
-                    for d in dept_set:
-                        if d in v_str:
-                            return True
-                        digits = re.findall(r"\d+", v_str)
-                        if any(d == dig.zfill(2) for dig in digits):
-                            return True
+                    if bmi_entite and bmi_entite in v_str:
+                        return True
+                    extracted = cd._extract_dept_from_entite(pd.Series([v_str])).iloc[0]
+                    if pd.notna(extracted) and str(extracted).upper() in dept_set:
+                        return True
                     return False
 
                 gdf = gdf[gdf[ent_col].apply(_match_sd_entite)].copy()

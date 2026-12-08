@@ -769,6 +769,7 @@ def _agg_resultats_par_type_usager_dimension(
                     "nb_conforme": 0,
                     "nb_manquement": 0,
                     "nb_infraction": 0,
+                    "nb_manquement_infraction": 0,
                     "nb_en_attente": 0,
                     "nb_localisations": 0,
                 },
@@ -780,6 +781,8 @@ def _agg_resultats_par_type_usager_dimension(
                 d["nb_manquement"] += n
             elif res_cls == "Infraction":
                 d["nb_infraction"] += n
+            elif res_cls == "Manquement et infraction":
+                d["nb_manquement_infraction"] += n
             else:
                 d["nb_en_attente"] += n
 
@@ -792,6 +795,7 @@ def _agg_resultats_par_type_usager_dimension(
                 "nb_conforme": int(d["nb_conforme"]),
                 "nb_manquement": int(d["nb_manquement"]),
                 "nb_infraction": int(d["nb_infraction"]),
+                "nb_manquement_infraction": int(d["nb_manquement_infraction"]),
                 "nb_en_attente": int(d["nb_en_attente"]),
                 "nb_localisations": int(d["nb_localisations"]),
             }
@@ -849,12 +853,13 @@ def agg_resultat_counts_par_type_usager(
                 "Conforme",
                 "Infraction",
                 "Manquement",
+                "Manquement et infraction",
                 "Autre_resultat",
                 "Total",
             ]
         )
 
-    buckets = ("Conforme", "Infraction", "Manquement", "Autre_resultat")
+    buckets = ("Conforme", "Infraction", "Manquement", "Manquement et infraction", "Autre_resultat")
     counts: dict[str, dict[str, int]] = {}
 
     work_df = _consolide_lignes_effectifs_par_fc_id(
@@ -864,15 +869,8 @@ def agg_resultat_counts_par_type_usager(
     )
 
     for _, row in work_df.iterrows():
-        res = str(row.get(col_resultat, "") or "").strip()
-        if res == "Infraction":
-            b = "Infraction"
-        elif res == "Manquement":
-            b = "Manquement"
-        elif res == "Conforme":
-            b = "Conforme"
-        else:
-            b = "Autre_resultat"
+        res_cls = classify_resultat_controle(row.get(col_resultat, ""))
+        b = res_cls if res_cls in ("Conforme", "Infraction", "Manquement", "Manquement et infraction") else "Autre_resultat"
 
         toks = _parse_type_usager_tokens(row.get(source_champ))
         if not toks:
@@ -928,12 +926,13 @@ def agg_resultat_effectifs_par_type_usager(
                 "Conforme",
                 "Infraction",
                 "Manquement",
+                "Manquement et infraction",
                 "Autre_resultat",
                 "Total",
             ]
         )
 
-    buckets = ("Conforme", "Infraction", "Manquement", "Autre_resultat")
+    buckets = ("Conforme", "Infraction", "Manquement", "Manquement et infraction", "Autre_resultat")
     counts: dict[str, dict[str, int]] = {}
 
     work_df = _consolide_lignes_effectifs_par_fc_id(
@@ -943,15 +942,8 @@ def agg_resultat_effectifs_par_type_usager(
     )
 
     for _, row in work_df.iterrows():
-        res = str(row.get(col_resultat, "") or "").strip()
-        if res == "Infraction":
-            b = "Infraction"
-        elif res == "Manquement":
-            b = "Manquement"
-        elif res == "Conforme":
-            b = "Conforme"
-        else:
-            b = "Autre_resultat"
+        res_cls = classify_resultat_controle(row.get(col_resultat, ""))
+        b = res_cls if res_cls in ("Conforme", "Infraction", "Manquement", "Manquement et infraction") else "Autre_resultat"
 
         toks = _parse_type_usager_tokens(row.get(source_champ))
         if not toks:
@@ -1020,13 +1012,180 @@ def count_pa_induites_par_controles(
     *,
     mask: pd.Series | None = None,
 ) -> int:
-    """Compte le nombre de procédures administratives issues des contrôles."""
+    """Compte le nombre de procédures administratives distinctes issues des contrôles (dédoublonnées sur code_pa)."""
     if point is None or point.empty or "code_pa" not in point.columns:
         return 0
     sub = point.loc[mask] if mask is not None else point
     if sub.empty:
         return 0
-    return int(sub["code_pa"].map(is_filled_procedure_code).sum())
+    valid = sub["code_pa"].loc[sub["code_pa"].map(is_filled_procedure_code)]
+    if valid.empty:
+        return 0
+    return int(valid.astype(str).str.strip().str.upper().nunique())
+
+
+def _normalize_pa_code_str(value: Any) -> str:
+    """Normalise un identifiant de procédure administrative (trim + majuscules)."""
+    if pd.isna(value):
+        return ""
+    s = str(value).strip().upper()
+    if s in ("", "NAN", "NONE", "<NA>", "NAT"):
+        return ""
+    return s
+
+
+def _clean_dc_id_key(value: Any) -> str:
+    """Normalise un identifiant DC_ID pour jointure inter-sources."""
+    if pd.isna(value):
+        return ""
+    s = re.sub(r"\.0$", "", str(value).strip())
+    if s.lower() in ("", "nan", "none", "<na>", "nat"):
+        return ""
+    return s
+
+
+def build_pa_unified(
+    pa_ods: pd.DataFrame | None,
+    point_ctrl: pd.DataFrame | None = None,
+    *,
+    root: Path | None = None,
+) -> pd.DataFrame:
+    """Construit le registre unifié des PA (Option A+ : ODS dédoublonné sur code_pa + complément OSCEAN).
+
+    1. Prend le registre national ODS (`load_pa`) dédoublonné sur `code_pa` normalisé.
+    2. Complète avec tout `code_pa` renseigné dans `point_ctrl` absent de l'ODS.
+    3. Enrichit la géolocalisation par jointure sur `DC_ID` OSCEAN puis repli communal.
+    """
+    frames: list[pd.DataFrame] = []
+    ods_codes: set[str] = set()
+
+    if pa_ods is not None and not pa_ods.empty:
+        ods = pa_ods.copy()
+        code_col = next((c for c in ("CODE_PA", "code_pa") if c in ods.columns), None)
+        if code_col is not None:
+            if "DATE_REF" in ods.columns:
+                ods = ods.sort_values("DATE_REF", ascending=False, na_position="last", kind="stable")
+
+            ods["_code_pa_norm"] = ods[code_col].map(_normalize_pa_code_str)
+            has_code = ods["_code_pa_norm"] != ""
+            ods_coded = ods.loc[has_code].drop_duplicates(subset=["_code_pa_norm"], keep="first")
+            ods_uncoded = ods.loc[~has_code]
+            if not ods_uncoded.empty:
+                dc_col_tmp = next((c for c in ("DC_ID", "dc_id") if c in ods_uncoded.columns), None)
+                if dc_col_tmp is not None:
+                    ods_uncoded = ods_uncoded[
+                        ods_uncoded[dc_col_tmp].isna() | ~ods_uncoded.duplicated(subset=[dc_col_tmp], keep="first")
+                    ]
+            ods = pd.concat([ods_coded, ods_uncoded], ignore_index=True)
+            ods_codes = set(ods.loc[ods["_code_pa_norm"] != "", "_code_pa_norm"].tolist())
+            ods["code_pa"] = ods[code_col].where(ods[code_col].notna(), "")
+        else:
+            ods = ods.iloc[0:0].copy()
+            ods["_code_pa_norm"] = ""
+            ods["code_pa"] = ""
+
+        if "DC_ID" not in ods.columns and "dc_id" in ods.columns:
+            ods["DC_ID"] = ods["dc_id"]
+        if "DOMAINE" not in ods.columns:
+            ods["DOMAINE"] = ods["domaine"] if "domaine" in ods.columns else "Hors domaine"
+        ods["DOMAINE"] = ods["DOMAINE"].fillna("Hors domaine").astype(str).str.strip().replace("", "Hors domaine")
+        if "THEME" not in ods.columns:
+            ods["THEME"] = ods["theme"] if "theme" in ods.columns else "Hors thème"
+        ods["THEME"] = ods["THEME"].fillna("Hors thème").astype(str).str.strip().replace("", "Hors thème")
+        if "type_usager" not in ods.columns:
+            for cand in ("USAGER", "TYPE_USAGER", "type_usage"):
+                if cand in ods.columns:
+                    ods["type_usager"] = ods[cand]
+                    break
+        if "TYPE_ACTION" not in ods.columns:
+            for cand in ("type_action", "type_actio"):
+                if cand in ods.columns:
+                    ods["TYPE_ACTION"] = ods[cand]
+                    break
+
+        # Géolocalisation par jointure sur DC_ID OSCEAN
+        if point_ctrl is not None and not point_ctrl.empty and "DC_ID" in ods.columns and "dc_id" in point_ctrl.columns:
+            pt_geo = point_ctrl.dropna(subset=["dc_id"]).copy()
+            pt_geo["_dc_key"] = pt_geo["dc_id"].map(_clean_dc_id_key)
+            pt_geo = pt_geo[pt_geo["_dc_key"] != ""].drop_duplicates(subset=["_dc_key"], keep="first")
+            geo_cols = [c for c in ("x", "y", "insee_comm", "nom_commun", "num_depart", "type_usager") if c in pt_geo.columns]
+            if geo_cols and not pt_geo.empty:
+                geo_map = pt_geo.set_index("_dc_key")[geo_cols]
+                ods["_dc_key"] = ods["DC_ID"].map(_clean_dc_id_key)
+                for gc in geo_cols:
+                    mapped = ods["_dc_key"].map(geo_map[gc])
+                    if gc in ods.columns:
+                        ods[gc] = ods[gc].where(ods[gc].notna() & (ods[gc].astype(str).str.strip() != ""), mapped)
+                    else:
+                        ods[gc] = mapped
+                ods = ods.drop(columns=["_dc_key"], errors="ignore")
+
+        # Repli communal si x/y manquants et code INSEE disponible
+        if root is not None and ("x" not in ods.columns or ods["x"].isna().any()):
+            insee_col = next((c for c in ("insee_comm", "INSEE_COM", "CODE_INSEE") if c in ods.columns), None)
+            if insee_col is not None:
+                try:
+                    from core.common.chargeurs_donnees import get_communes_centroids_dicts
+                    dict_x, dict_y = get_communes_centroids_dicts(root)
+                    if dict_x and dict_y:
+                        need_geo = ods["x"].isna() if "x" in ods.columns else pd.Series(True, index=ods.index)
+                        if need_geo.any():
+                            insee_norm = ods.loc[need_geo, insee_col].astype(str).str.strip().str.replace(r"\.0$", "", regex=True).str.zfill(5)
+                            if "x" not in ods.columns:
+                                ods["x"] = pd.NA
+                            if "y" not in ods.columns:
+                                ods["y"] = pd.NA
+                            ods.loc[need_geo, "x"] = ods.loc[need_geo, "x"].fillna(insee_norm.map(dict_x))
+                            ods.loc[need_geo, "y"] = ods.loc[need_geo, "y"].fillna(insee_norm.map(dict_y))
+                except Exception:
+                    pass
+
+        frames.append(ods)
+
+    if point_ctrl is not None and not point_ctrl.empty and "code_pa" in point_ctrl.columns:
+        sub = filter_points_induisant_pa(point_ctrl)
+        if not sub.empty:
+            sub = sub.copy()
+            sub["_code_pa_norm"] = sub["code_pa"].map(_normalize_pa_code_str)
+            sub = sub[sub["_code_pa_norm"] != ""].drop_duplicates(subset=["_code_pa_norm"], keep="first")
+            if ods_codes:
+                sub = sub[~sub["_code_pa_norm"].isin(ods_codes)].copy()
+            if not sub.empty:
+                comp = pd.DataFrame(index=sub.index)
+                comp["code_pa"] = sub["code_pa"]
+                comp["_code_pa_norm"] = sub["_code_pa_norm"]
+                comp["DC_ID"] = sub["dc_id"] if "dc_id" in sub.columns else (sub["DC_ID"] if "DC_ID" in sub.columns else pd.NA)
+                comp["DATE_REF"] = sub["date_ctrl"] if "date_ctrl" in sub.columns else (sub["DATE_REF"] if "DATE_REF" in sub.columns else pd.NaT)
+                comp["DOMAINE"] = (
+                    sub["domaine"].fillna("Hors domaine").astype(str)
+                    if "domaine" in sub.columns
+                    else (sub["DOMAINE"].fillna("Hors domaine").astype(str) if "DOMAINE" in sub.columns else "Hors domaine")
+                )
+                comp["THEME"] = (
+                    sub["theme"].fillna("Hors thème").astype(str)
+                    if "theme" in sub.columns
+                    else (sub["THEME"].fillna("Hors thème").astype(str) if "THEME" in sub.columns else "Hors thème")
+                )
+                for col_src, col_dst in (
+                    ("type_actio", "TYPE_ACTION"),
+                    ("type_action", "TYPE_ACTION"),
+                    ("type_usager", "type_usager"),
+                    ("x", "x"),
+                    ("y", "y"),
+                    ("insee_comm", "insee_comm"),
+                    ("nom_commun", "nom_commun"),
+                    ("num_depart", "num_depart"),
+                ):
+                    if col_src in sub.columns and col_dst not in comp.columns:
+                        comp[col_dst] = sub[col_src]
+                frames.append(comp)
+
+    if not frames:
+        return pd.DataFrame(columns=["code_pa", "DOMAINE", "THEME", "type_usager", "DC_ID", "DATE_REF"])
+
+    out = pd.concat(frames, ignore_index=True)
+    out = out.drop(columns=["_code_pa_norm"], errors="ignore")
+    return out
 
 
 def points_as_pa_lignes(point: pd.DataFrame) -> pd.DataFrame:
@@ -1367,9 +1526,12 @@ def resume_resultat(s: pd.Series) -> str:
     vals = s.dropna()
     if vals.empty:
         return "Inconnu"
-    if "Infraction" in vals.values:
+    norm_vals = vals.map(classify_resultat_controle)
+    if "Manquement et infraction" in norm_vals.values:
+        return "Manquement et infraction"
+    if "Infraction" in norm_vals.values:
         return "Infraction"
-    if "Manquement" in vals.values:
+    if "Manquement" in norm_vals.values:
         return "Manquement"
     mode = vals.mode()
     return mode.iloc[0] if not mode.empty else "Conforme"
@@ -1400,18 +1562,27 @@ def contient_natinf(s: str, natinf_list: List[str]) -> bool:
     return False
 
 
+RESULTATS_NON_CONFORMES: tuple[str, ...] = (
+    "Infraction",
+    "Manquement",
+    "Manquement et infraction",
+)
+
+
 def count_controles_non_conformes_oscean(resultat: pd.Series) -> int:
-    """Compte les contrôles non conformes (Infraction ou Manquement)."""
+    """Compte les contrôles non conformes (Infraction, Manquement, ou Manquement et infraction)."""
     r = classify_resultat_controle_series(resultat)
-    return int(r.isin(("Infraction", "Manquement")).sum())
+    return int(r.isin(RESULTATS_NON_CONFORMES).sum())
 
 
 def classify_resultat_controle(value: Any) -> str:
-    """Normalise un libellé de résultat vers l'un des 4 statuts : Conforme, Infraction, Manquement, En attente."""
+    """Normalise un libellé de résultat vers : Conforme, Infraction, Manquement, Manquement et infraction, En attente."""
     s = str(value or "").strip()
     if not s or s.lower() in ("nan", "none", "<na>"):
         return "En attente"
     key = s.lower()
+    if "manquement" in key and "infraction" in key:
+        return "Manquement et infraction"
     if key == "conforme":
         return "Conforme"
     if key == "infraction":
@@ -1434,7 +1605,7 @@ def build_tab_resultats(point: pd.DataFrame) -> pd.DataFrame:
 
     r_norm = classify_resultat_controle_series(point["resultat"])
     rows: list[dict[str, object]] = []
-    for label in ("Conforme", "Manquement", "Infraction", "En attente"):
+    for label in ("Conforme", "Manquement", "Infraction", "Manquement et infraction", "En attente"):
         nb = int((r_norm == label).sum())
         if nb > 0:
             rows.append(
@@ -1575,16 +1746,18 @@ def build_tab_resultats_controles(
     if nb_total == 0 or "resultat" not in point.columns:
         return pd.DataFrame(columns=["resultat", "nb", "taux"])
 
-    s_res = point["resultat"].astype(str).str.lower().str.strip()
-    mask_conf = s_res == "conforme"
-    mask_inf = s_res.str.contains("infraction")
-    mask_manq = s_res.str.contains("manquement")
-    mask_nc = mask_inf | mask_manq
-    mask_attente = ~mask_conf & ~mask_nc
+    r_norm = classify_resultat_controle_series(point["resultat"])
+    mask_conf = r_norm == "Conforme"
+    mask_manq = r_norm == "Manquement"
+    mask_inf = r_norm == "Infraction"
+    mask_manq_inf = r_norm == "Manquement et infraction"
+    mask_nc = mask_inf | mask_manq | mask_manq_inf
+    mask_attente = r_norm == "En attente"
 
     nb_conf = int(mask_conf.sum())
     nb_inf = int(mask_inf.sum())
     nb_manq = int(mask_manq.sum())
+    nb_manq_inf = int(mask_manq_inf.sum())
     nb_nc = int(mask_nc.sum())
     nb_en_attente = int(mask_attente.sum())
 
@@ -1619,6 +1792,14 @@ def build_tab_resultats_controles(
                 "coeur_hors_coeur": _zone_txt(mask_inf),
             },
         ]
+        if nb_manq_inf > 0:
+            details_rows.append(
+                {
+                    "resultat": "    Dont manquement et infraction",
+                    "nb": nb_manq_inf,
+                    "coeur_hors_coeur": _zone_txt(mask_manq_inf),
+                }
+            )
         if nb_en_attente > 0:
             details_rows.append(
                 {"resultat": "En attente", "nb": nb_en_attente, "coeur_hors_coeur": "n.d."}
@@ -1659,6 +1840,14 @@ def build_tab_resultats_controles(
                 **_coeur_hors_row(mask_inf),
             },
         ]
+        if nb_manq_inf > 0:
+            details_rows.append(
+                {
+                    "resultat": "    Dont manquement et infraction",
+                    "nb": nb_manq_inf,
+                    **_coeur_hors_row(mask_manq_inf),
+                }
+            )
         if nb_en_attente > 0:
             details_rows.append(
                 {"resultat": "En attente", "nb": nb_en_attente, "coeur": 0, "aoa": 0}
@@ -1670,6 +1859,8 @@ def build_tab_resultats_controles(
             {"resultat": "    Dont manquement", "nb": nb_manq},
             {"resultat": "    Dont infraction", "nb": nb_inf},
         ]
+        if nb_manq_inf > 0:
+            details_rows.append({"resultat": "    Dont manquement et infraction", "nb": nb_manq_inf})
         if nb_en_attente > 0:
             details_rows.append({"resultat": "En attente", "nb": nb_en_attente})
 
