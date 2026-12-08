@@ -32,6 +32,9 @@ Endpoints et rôles API :
 """
 from __future__ import annotations
 import http.server
+import hmac
+import logging
+import secrets
 import threading
 import socketserver
 import json
@@ -41,7 +44,56 @@ import sys
 import time
 import datetime
 import queue
+import urllib.parse
 from pathlib import Path
+
+logger = logging.getLogger("ofbilan.serveur")
+CSRF_TOKEN = secrets.token_hex(32)
+MAX_POST_BODY_BYTES = 5 * 1024 * 1024
+
+
+def _is_allowed_origin(origin: str) -> bool:
+    """Valide strictement l'en-tête Origin (uniquement http://localhost[:port] ou http://127.0.0.1[:port])."""
+    if not origin:
+        return False
+    try:
+        parsed = urllib.parse.urlparse(origin)
+        if parsed.scheme != "http":
+            return False
+        if parsed.hostname not in ("localhost", "127.0.0.1"):
+            return False
+        if parsed.username or parsed.password:
+            return False
+        if parsed.path not in ("", "/") or parsed.params or parsed.query or parsed.fragment:
+            return False
+        _ = parsed.port
+        return True
+    except Exception:
+        return False
+
+
+def _is_allowed_export_target(target: Path, project_root: Path) -> bool:
+    """Vérifie que le chemin cible est bien confiné dans un répertoire d'export autorisé."""
+    try:
+        resolved_target = target.resolve()
+    except OSError:
+        return False
+    from core.chemins_projet import get_export_base_dir
+    allowed_roots = [
+        get_export_base_dir(),
+        project_root / "data" / "out",
+    ]
+    env_export = os.environ.get("OFBILAN_EXPORT_DIR")
+    if env_export:
+        allowed_roots.append(Path(env_export))
+    for root_dir in allowed_roots:
+        try:
+            resolved_root = root_dir.resolve()
+            if resolved_target == resolved_root or resolved_target.is_relative_to(resolved_root):
+                return True
+        except OSError as exc:
+            logger.debug("Erreur résolution dossier export autorisé (%s) : %s", root_dir, exc)
+    return False
 
 def check_is_debug() -> bool:
     if "--debug" in sys.argv or os.environ.get("DEBUG") == "1" or os.environ.get("OFBILAN_DEBUG") == "1":
@@ -64,8 +116,8 @@ def apply_server_debug_mode(enabled: bool | None = None) -> bool:
         import logging
         from core.configuration_journalisation import configure_logging
         configure_logging(logging.DEBUG if IS_DEBUG else logging.INFO)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Configuration journalisation ignorée : %s", exc)
     return IS_DEBUG
 
 WEB_DIR = Path(__file__).resolve().parent
@@ -545,14 +597,58 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header('Pragma', 'no-cache')
         self.send_header('Expires', '0')
         origin = self.headers.get('Origin', '') if hasattr(self, 'headers') and self.headers else ''
-        if origin.startswith(('http://localhost:', 'http://127.0.0.1:', 'http://localhost', 'http://127.0.0.1')):
+        if _is_allowed_origin(origin):
             allowed_origin = origin
         else:
             allowed_origin = f'http://localhost:{PORT}'
         self.send_header('Access-Control-Allow-Origin', allowed_origin)
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-OFBilan-CSRF')
         super().end_headers()
+
+    def _send_json(self, status_code: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        self.send_response(status_code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _verify_csrf(self) -> bool:
+        headers = getattr(self, 'headers', None)
+        token = (headers.get('X-OFBilan-CSRF', '') if headers else '').strip()
+        if not token or not hmac.compare_digest(token, CSRF_TOKEN):
+            self._send_json(403, {"success": False, "error": "Jeton CSRF manquant ou invalide."})
+            return False
+        return True
+
+    def _read_json_body(self, max_bytes: int = MAX_POST_BODY_BYTES) -> dict | None:
+        headers = getattr(self, 'headers', None)
+        raw_len = headers.get('Content-Length') if headers else None
+        if raw_len is None:
+            self._send_json(411, {"success": False, "error": "En-tête Content-Length requis."})
+            return None
+        try:
+            content_length = int(raw_len)
+        except (TypeError, ValueError):
+            self._send_json(400, {"success": False, "error": "En-tête Content-Length invalide."})
+            return None
+        if content_length < 0:
+            self._send_json(400, {"success": False, "error": "En-tête Content-Length négatif."})
+            return None
+        if content_length > max_bytes:
+            self._send_json(413, {"success": False, "error": "Charge utile trop volumineuse."})
+            return None
+        try:
+            post_data = self.rfile.read(content_length)
+            data = json.loads(post_data.decode('utf-8'))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"success": False, "error": "Corps JSON invalide."})
+            return None
+        if not isinstance(data, dict):
+            self._send_json(400, {"success": False, "error": "Objet JSON attendu."})
+            return None
+        return data
 
     def do_OPTIONS(self):
         self.send_response(200)
@@ -687,6 +783,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
 
         if parsed_path == "/api/cache/clear":
+            if not self._verify_csrf():
+                return
             self.send_response(200)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Cache-Control', 'no-cache')
@@ -702,6 +800,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
 
         if parsed_path == "/api/logs/open":
+            if not self._verify_csrf():
+                return
             self.send_response(200)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Cache-Control', 'no-cache')
@@ -792,6 +892,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
 
         if parsed_path == '/api/restart':
+            if not self._verify_csrf():
+                return
             # Endpoint pour recharger les données (simule un redémarrage)
             self.send_response(200)
             self.send_header('Content-type', 'application/json')
@@ -821,6 +923,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
             
         elif parsed_path == '/api/shutdown':
+            if not self._verify_csrf():
+                return
             # Endpoint pour éteindre le serveur
             self.send_response(200)
             self.send_header('Content-type', 'application/json')
@@ -1000,6 +1104,31 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": str(e)}).encode('utf-8'))
         else:
+            rel_html = "index.html" if parsed_path in ("", "/") else parsed_path.lstrip("/")
+            if rel_html.endswith(".html"):
+                try:
+                    html_path = (WEB_DIR / rel_html).resolve()
+                    if html_path.is_relative_to(WEB_DIR.resolve()) and html_path.is_file():
+                        html_text = html_path.read_text(encoding="utf-8")
+                        csrf_snippet = (
+                            f'<meta name="ofbilan-csrf" content="{CSRF_TOKEN}">\n'
+                            f'    <script>window.__OFBILAN_CSRF_TOKEN__ = "{CSRF_TOKEN}";</script>\n'
+                        )
+                        if "</head>" in html_text:
+                            html_text = html_text.replace("</head>", f"{csrf_snippet}</head>", 1)
+                        elif "</HEAD>" in html_text:
+                            html_text = html_text.replace("</HEAD>", f"{csrf_snippet}</HEAD>", 1)
+                        else:
+                            html_text = csrf_snippet + html_text
+                        content = html_text.encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/html; charset=utf-8")
+                        self.send_header("Content-Length", str(len(content)))
+                        self.end_headers()
+                        self.wfile.write(content)
+                        return
+                except Exception as exc:
+                    logger.debug("Repli service HTML %s : %s", parsed_path, exc)
             super().do_GET()
 
     def do_POST(self):
@@ -1009,14 +1138,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         project_root = PROJECT_ROOT
         parsed_path = urllib.parse.urlparse(self.path).path
 
-        if parsed_path == "/api/shutdown":
+        if parsed_path in ("/api/shutdown", "/api/restart", "/api/cache/clear", "/api/logs/open"):
             return self.do_GET()
 
         if parsed_path == "/api/log":
+            log_data = self._read_json_body()
+            if log_data is None:
+                return
             try:
-                content_length = int(self.headers.get('Content-Length', 0))
-                post_data = self.rfile.read(content_length)
-                log_data = json.loads(post_data.decode('utf-8'))
                 
                 level = str(log_data.get("level", "INFO")).upper()
                 msg = str(log_data.get("message", ""))
@@ -1041,10 +1170,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return
 
         elif parsed_path == "/api/settings":
+            if not self._verify_csrf():
+                return
+            nouveaux_parametres = self._read_json_body()
+            if nouveaux_parametres is None:
+                return
             try:
-                content_length = int(self.headers.get('Content-Length', 0))
-                post_data = self.rfile.read(content_length)
-                nouveaux_parametres = json.loads(post_data.decode('utf-8'))
                 
                 from core.parametres_utilisateur import lire_parametres, sauvegarder_parametres
                 sauvegarder_parametres(nouveaux_parametres)
@@ -1067,6 +1198,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return
 
         elif parsed_path == "/api/generate/cancel":
+            if not self._verify_csrf():
+                return
             cancelled = False
             with _generate_lock:
                 global _current_generate_process
@@ -1087,6 +1220,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
 
         elif parsed_path == "/api/generate":
+            if not self._verify_csrf():
+                return
             from core.web._serveur_routes_ops import handle_api_generate
             handle_api_generate(self, sys.modules[__name__])
             return
@@ -1095,9 +1230,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             handle_api_data(self, project_root, sys.modules[__name__])
             return
         elif parsed_path in ("/api/open-pdf", "/api/open-folder"):
-            content_length = int(self.headers['Content-Length'])
-            post_data = self.rfile.read(content_length)
-            params = json.loads(post_data.decode('utf-8'))
+            if not self._verify_csrf():
+                return
+            params = self._read_json_body()
+            if params is None:
+                return
             profil = params.get("profil")
             code = params.get("code", "")
             
@@ -1128,6 +1265,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     else:
                         target = max(pdfs, key=lambda p: p.stat().st_mtime)
                 
+                if not _is_allowed_export_target(target, project_root):
+                    self._send_json(403, {"success": False, "error": "Accès refusé hors répertoire d'export autorisé."})
+                    return
+
                 if target.exists():
                     if sys.platform == "win32":
                         os.startfile(target)
@@ -1148,10 +1289,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode('utf-8'))
         elif parsed_path in ("/api/gabarits/save", "/api/gabarit/save"):
+            if not self._verify_csrf():
+                return
+            params = self._read_json_body()
+            if params is None:
+                return
             try:
-                content_length = int(self.headers.get('Content-Length', 0))
-                post_data = self.rfile.read(content_length)
-                params = json.loads(post_data.decode('utf-8'))
                 g_data = params.get("gabarit") or params
                 file_stem = params.get("file_stem")
                 from core.common.chargeur_gabarits import save_user_gabarit
@@ -1168,10 +1311,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode('utf-8'))
             return
         elif parsed_path in ("/api/gabarits/delete", "/api/gabarit/delete"):
+            if not self._verify_csrf():
+                return
+            params = self._read_json_body()
+            if params is None:
+                return
             try:
-                content_length = int(self.headers.get('Content-Length', 0))
-                post_data = self.rfile.read(content_length)
-                params = json.loads(post_data.decode('utf-8'))
                 gid = params.get("gabarit_id") or params.get("id")
                 from core.common.chargeur_gabarits import delete_user_gabarit
                 ok, msg = delete_user_gabarit(gid, SRC_DIR)
@@ -1187,10 +1332,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(json.dumps({"success": False, "error": str(e)}).encode('utf-8'))
             return
         elif parsed_path in ("/api/gabarits/import", "/api/gabarit/import"):
+            if not self._verify_csrf():
+                return
+            params = self._read_json_body()
+            if params is None:
+                return
             try:
-                content_length = int(self.headers.get('Content-Length', 0))
-                post_data = self.rfile.read(content_length)
-                params = json.loads(post_data.decode('utf-8'))
                 yaml_content = params.get("yaml_content", "")
                 file_stem = params.get("file_stem")
                 from core.common.chargeur_gabarits import import_gabarit_content

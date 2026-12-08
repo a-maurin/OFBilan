@@ -420,6 +420,8 @@ def _run_global_profile_via_yaml(
             sig = inspect.signature(run_aggregations)
             if "gdf_faits" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
                 agg_kwargs["gdf_faits"] = gdf_faits
+            if "diffusion" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+                agg_kwargs["diffusion"] = str(resolved_opts.get("diffusion", "externe"))
             run_aggregations(**agg_kwargs)
 
         restrict_geo_val = str(profile.get("restrict_geo") or "").strip().lower()
@@ -446,7 +448,9 @@ def _run_global_profile_via_yaml(
             _run_agg_for_context(point, pej, pa, pve, out_dir)
 
     # Export GeoPackage local au pipeline global (Lot 3 - Filtrage Spatial)
-    try:
+    is_externe = str(resolved_opts.get("diffusion", "externe")).strip().lower() == "externe"
+    if not is_externe:
+      try:
         import geopandas as gpd
         gpkg_logger = logging.getLogger(__name__)
         
@@ -611,8 +615,8 @@ def _run_global_profile_via_yaml(
                         df_pa_wgs = df_pa_geo.to_crs("EPSG:4326") if (hasattr(df_pa_geo, "crs") and df_pa_geo.crs and df_pa_geo.crs.to_epsg() != 4326) else df_pa_geo
                         df_pa_geo["_lon"] = df_pa_wgs.geometry.x
                         df_pa_geo["_lat"] = df_pa_wgs.geometry.y
-                    except Exception:
-                        pass
+                    except Exception as exc_geom:
+                        gpkg_logger.debug("Repli extraction géométrie PA : %s", exc_geom)
                 if "_lon" not in df_pa_geo.columns or df_pa_geo["_lon"].isna().all():
                     lon_pa = next((c for c in ("x", "x_wgs84", "longitude", "lon", "x_lambert93") if c in df_pa_geo.columns), None)
                     lat_pa = next((c for c in ("y", "y_wgs84", "latitude", "lat", "y_lambert93") if c in df_pa_geo.columns), None)
@@ -646,8 +650,8 @@ def _run_global_profile_via_yaml(
                     gpkg_logger.info(f"Couche géographique PA générée pour QGIS : {gpkg_path_pa} ({mask_pa_geo.sum()} points)")
         if is_pnf_geo and not pa_exported:
             _write_empty_point_gpkg(gpkg_path_pa, ["num_depart", "date_ctrl", "resultat", "code_pa"], crs="EPSG:2154")
-    except Exception as e:
-        logging.getLogger(__name__).warning(f"Impossible d'exporter les couches QGIS (global) : {e}")
+      except Exception as e:
+          logging.getLogger(__name__).warning(f"Impossible d'exporter les couches QGIS (global) : {e}")
 
     # ── Cartographie ──
     resolved_opts = _finalize_cartes_selection(
@@ -817,11 +821,10 @@ def _copy_to_clipboard(text: str) -> None:
         if sys.platform.startswith("win") and sys.stdin.isatty():
             # Utilisation de l'utilitaire système 'clip' (présent par défaut sur Windows).
             subprocess.run(
-                "clip",
+                ["clip"],
                 input=text,
                 text=True,
                 check=False,
-                shell=True,
             )
     except Exception as exc:
         # En cas d'échec (clip absent, droits, etc.), on ne bloque pas le bilan.
@@ -1675,10 +1678,11 @@ def _run_engine_thematic_pipeline(
 
     # ── Export CSV ──
     print("[4/6] Exportation des tableaux de résultats (CSV)...")
+    diffusion_mode = str(resolved_opts.get("diffusion", "externe"))
     with Spinner():
         _export_csv(
             results, point_filtered, pej_filtered, pa_filtered, pve_filtered,
-            out_dir, profile, code_norm=str(code).strip(),
+            out_dir, profile, code_norm=str(code).strip(), diffusion=diffusion_mode,
         )
         if str(profile.get("restrict_geo") or "").strip().lower() == "pnf":
             if "results_21" in results:
@@ -1686,14 +1690,14 @@ def _run_engine_thematic_pipeline(
                 out_dir_21.mkdir(exist_ok=True, parents=True)
                 _export_csv(
                     results["results_21"], pt_21, pej_21, pa_21, pve_21,
-                    out_dir_21, profile, code_norm="21",
+                    out_dir_21, profile, code_norm="21", diffusion=diffusion_mode,
                 )
             if "results_52" in results:
                 out_dir_52 = out_dir / "52"
                 out_dir_52.mkdir(exist_ok=True, parents=True)
                 _export_csv(
                     results["results_52"], pt_52, pej_52, pa_52, pve_52,
-                    out_dir_52, profile, code_norm="52",
+                    out_dir_52, profile, code_norm="52", diffusion=diffusion_mode,
                 )
 
     # ── Cartographie ──

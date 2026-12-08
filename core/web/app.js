@@ -996,12 +996,18 @@ document.addEventListener('DOMContentLoaded', () => {
             mode_debug: debugCheckbox ? debugCheckbox.checked : (loadedUserSettings && loadedUserSettings.tech ? !!loadedUserSettings.tech.mode_debug : false)
         };
 
+        function getCsrfHeaders(extra = {}) {
+            const meta = document.querySelector('meta[name="ofbilan-csrf"]');
+            const token = window.__OFBILAN_CSRF_TOKEN__ || (meta ? meta.getAttribute('content') : '') || '';
+            return token ? Object.assign({}, extra, { 'X-OFBilan-CSRF': token }) : Object.assign({}, extra);
+        }
+
         // Call backend API
         fetch('/api/generate', {
             method: 'POST',
-            headers: {
+            headers: getCsrfHeaders({
                 'Content-Type': 'application/json'
-            },
+            }),
             body: JSON.stringify(params)
         })
             .then(response => {
@@ -1086,7 +1092,10 @@ document.addEventListener('DOMContentLoaded', () => {
         btnCancelGen.addEventListener('click', () => {
             btnCancelGen.disabled = true;
             btnCancelGen.textContent = "Annulation...";
-            fetch('/api/generate/cancel', { method: 'POST' })
+            fetch('/api/generate/cancel', {
+                method: 'POST',
+                headers: getCsrfHeaders()
+            })
                 .then(r => r.json())
                 .then(res => {
                     consoleOutput.textContent += "\n[ANNULATION] Demande d'interruption transmise au serveur.\n";
@@ -1136,9 +1145,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
         fetch(endpoint, {
             method: 'POST',
-            headers: {
+            headers: getCsrfHeaders({
                 'Content-Type': 'application/json'
-            },
+            }),
             body: JSON.stringify(payload)
         })
             .then(response => response.json())

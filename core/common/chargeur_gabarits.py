@@ -32,11 +32,14 @@ Fonctions assurées :
 from __future__ import annotations
 
 import logging
+import os
+import shutil
+import sys
 from pathlib import Path
 from typing import Any
 import yaml
 
-from core.chemins_projet import PROJECT_ROOT
+from core.chemins_projet import PROJECT_ROOT, get_app_data_dir
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +59,7 @@ def get_gabarits_dirs(root: Path | None = None) -> list[Path]:
     dirs = [
         base_root / "config" / "presentation" / "gabarits",
         PROJECT_ROOT / "config" / "presentation" / "gabarits",
+        get_user_gabarits_dir(),
         Path.home() / ".ofbilan" / "gabarits",
     ]
     unique_dirs: list[Path] = []
@@ -63,7 +67,8 @@ def get_gabarits_dirs(root: Path | None = None) -> list[Path]:
     for d in dirs:
         try:
             resolved = d.resolve()
-        except Exception:
+        except Exception as exc:
+            logger.debug("Résolution chemin gabarit impossible (%s) : %s", d, exc)
             resolved = d
         if d.exists() and d.is_dir() and resolved not in seen:
             seen.add(resolved)
@@ -204,10 +209,28 @@ def list_gabarits(root: Path | None = None, include_aliases: bool = False) -> li
 # ========================================================================================
 
 def get_user_gabarits_dir() -> Path:
-    """Retourne le répertoire de stockage des gabarits utilisateur (~/.ofbilan/gabarits/)."""
-    d = Path.home() / ".ofbilan" / "gabarits"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    """Retourne le répertoire de stockage des gabarits utilisateur.
+
+    Sous Windows, utilise `%LOCALAPPDATA%/OFBilan/gabarits/` avec migration douce
+    non destructive depuis `~/.ofbilan/gabarits/`. Sous Linux/macOS, conserve
+    `~/.ofbilan/gabarits/`.
+    """
+    legacy_dir = Path.home() / ".ofbilan" / "gabarits"
+    if sys.platform == "win32" or os.name == "nt":
+        target_dir = get_app_data_dir() / "gabarits"
+    else:
+        target_dir = legacy_dir
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    if target_dir.resolve() != legacy_dir.resolve() and legacy_dir.exists() and legacy_dir.is_dir():
+        for src_file in legacy_dir.glob("*.yaml"):
+            dst_file = target_dir / src_file.name
+            if not dst_file.exists():
+                try:
+                    shutil.copy2(src_file, dst_file)
+                except OSError as exc:
+                    logger.warning("Migration du gabarit '%s' impossible : %s", src_file, exc)
+    return target_dir
 
 
 def is_system_gabarit(gabarit_id: str, root: Path | None = None) -> bool:
@@ -230,7 +253,8 @@ def is_system_gabarit(gabarit_id: str, root: Path | None = None) -> bool:
                 data = load_gabarit_from_path(p)
                 if data and data.get("gabarit_id") == gid_clean:
                     return True
-        except Exception:
+        except Exception as exc:
+            logger.debug("Erreur lecture dossier gabarit système (%s) : %s", sys_dir, exc)
             continue
     return False
 

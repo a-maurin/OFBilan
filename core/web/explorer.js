@@ -101,6 +101,16 @@ document.addEventListener('DOMContentLoaded', () => {
     let tableSortAsc = true;
     let isTableExpanded = false;
 
+    function escapeHtml(val) {
+        if (val === null || val === undefined) return '';
+        return String(val)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
     // Fonction utilitaire de normalisation (insensibilité à la casse et aux accents)
     function normalizeStr(str) {
         if (!str) return '';
@@ -3297,14 +3307,14 @@ document.addEventListener('DOMContentLoaded', () => {
                             const usaColor = getUsagerColor(pt.type_usager);
                             const popupContent = `
                             <strong>Contrôle OSCEAN</strong><br>
-                            ID: ${pt.dc_id || 'N/A'}<br>
-                            Date: ${pt.date_ctrl || 'N/A'}<br>
-                            Résultat: <span style="font-weight:bold;color:${resColor}">${pt.resultat || 'N/A'}</span><br>
-                            Domaine: ${pt.domaine || 'N/A'}<br>
-                            Thème: ${pt.theme || 'N/A'}<br>
-                            Action: ${pt.type_action || 'N/A'}<br>
-                            Usager: <span style="font-weight:bold;color:${usaColor}">${pt.type_usager || 'N/A'}</span><br>
-                            Commune: ${pt.nom_commun || 'N/A'}
+                            ID: ${escapeHtml(pt.dc_id || 'N/A')}<br>
+                            Date: ${escapeHtml(pt.date_ctrl || 'N/A')}<br>
+                            Résultat: <span style="font-weight:bold;color:${resColor}">${escapeHtml(pt.resultat || 'N/A')}</span><br>
+                            Domaine: ${escapeHtml(pt.domaine || 'N/A')}<br>
+                            Thème: ${escapeHtml(pt.theme || 'N/A')}<br>
+                            Action: ${escapeHtml(pt.type_action || 'N/A')}<br>
+                            Usager: <span style="font-weight:bold;color:${usaColor}">${escapeHtml(pt.type_usager || 'N/A')}</span><br>
+                            Commune: ${escapeHtml(pt.nom_commun || 'N/A')}
                         `;
                             marker.bindPopup(popupContent);
                             markersGroup.addLayer(marker);
@@ -3357,12 +3367,12 @@ document.addEventListener('DOMContentLoaded', () => {
                             });
                             const precColor = p.precision_loc && p.precision_loc.includes('Approximatif') ? '#D97706' : '#2563EB';
                             const popup = `
-                            <strong>${p.type}</strong><br>
-                            N° Oscean : ${p.dc_id || 'N/A'}<br>
-                            Date: ${p.date_ctrl || 'N/A'}<br>
-                            Type d'action de la ${p.type} : ${p.type_action || 'Non renseigné'}<br>
-                            Usager visé : ${p.type_usager || 'Non renseigné'}<br>
-                            Précision localisation : <span style="font-weight:bold;color:${precColor}">${p.precision_loc || 'GPS Fait (Exacte)'}</span>
+                            <strong>${escapeHtml(p.type)}</strong><br>
+                            N° Oscean : ${escapeHtml(p.dc_id || 'N/A')}<br>
+                            Date: ${escapeHtml(p.date_ctrl || 'N/A')}<br>
+                            Type d'action de la ${escapeHtml(p.type)} : ${escapeHtml(p.type_action || 'Non renseigné')}<br>
+                            Usager visé : ${escapeHtml(p.type_usager || 'Non renseigné')}<br>
+                            Précision localisation : <span style="font-weight:bold;color:${precColor}">${escapeHtml(p.precision_loc || 'GPS Fait (Exacte)')}</span>
                         `;
                             marker.bindPopup(popup);
 
@@ -3491,13 +3501,13 @@ document.addEventListener('DOMContentLoaded', () => {
                             const usaColor = getUsagerColor(pt.type_usager);
                             const popupContent = `
                             <strong>Contrôle OSCEAN (N-1)</strong><br>
-                            ID: ${pt.dc_id || 'N/A'}<br>
-                            Date: ${pt.date_ctrl || 'N/A'}<br>
-                            Résultat: <span style="font-weight:bold;color:${resColor}">${pt.resultat || 'N/A'}</span><br>
-                            Domaine: ${pt.domaine || 'N/A'}<br>
-                            Thème: ${pt.theme || 'N/A'}<br>
-                            Usager: <span style="font-weight:bold;color:${usaColor}">${pt.type_usager || 'N/A'}</span><br>
-                            Commune: ${pt.nom_commun || 'N/A'}
+                            ID: ${escapeHtml(pt.dc_id || 'N/A')}<br>
+                            Date: ${escapeHtml(pt.date_ctrl || 'N/A')}<br>
+                            Résultat: <span style="font-weight:bold;color:${resColor}">${escapeHtml(pt.resultat || 'N/A')}</span><br>
+                            Domaine: ${escapeHtml(pt.domaine || 'N/A')}<br>
+                            Thème: ${escapeHtml(pt.theme || 'N/A')}<br>
+                            Usager: <span style="font-weight:bold;color:${usaColor}">${escapeHtml(pt.type_usager || 'N/A')}</span><br>
+                            Commune: ${escapeHtml(pt.nom_commun || 'N/A')}
                         `;
                             marker.bindPopup(popupContent);
                             markersGroup.addLayer(marker);
@@ -3549,11 +3559,11 @@ document.addEventListener('DOMContentLoaded', () => {
                                 renderer: entityRenderer
                             });
                             const popup = `
-                            <strong>${p.type} (N-1)</strong><br>
-                            N° Oscean : ${p.dc_id || 'N/A'}<br>
-                            Date: ${p.date_ctrl || 'N/A'}<br>
-                            Type d'action de la ${p.type} : ${p.type_action || 'Non renseigné'}<br>
-                            Usager visé : ${p.type_usager || 'Non renseigné'}
+                            <strong>${escapeHtml(p.type)} (N-1)</strong><br>
+                            N° Oscean : ${escapeHtml(p.dc_id || 'N/A')}<br>
+                            Date: ${escapeHtml(p.date_ctrl || 'N/A')}<br>
+                            Type d'action de la ${escapeHtml(p.type)} : ${escapeHtml(p.type_action || 'Non renseigné')}<br>
+                            Usager visé : ${escapeHtml(p.type_usager || 'Non renseigné')}
                         `;
                             marker.bindPopup(popup);
 
@@ -4646,15 +4656,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 const color = getMarkerColor(resText);
                 const communeText = row.nom_commun || ((row.x === null || row.x === undefined || row.x === 0) ? 'Non géolocalisée' : '');
                 tr.innerHTML = `
-                    <td style="padding: 6px 8px;">${row.dc_id || ''}</td>
-                    <td style="padding: 6px 8px;">${row.date_ctrl || ''}</td>
-                    <td style="padding: 6px 8px; font-weight: 600; color: ${color};">${resText}</td>
-                    <td style="padding: 6px 8px;">${row.domaine || ''}</td>
-                    <td style="padding: 6px 8px;">${row.theme || ''}</td>
-                    <td style="padding: 6px 8px;">${row.type_action || 'Non renseigné'}</td>
-                    <td style="padding: 6px 8px;">${row.type_usager || ''}</td>
-                    <td style="padding: 6px 8px;">${communeText}</td>
-                    ${showDirecteur ? `<td style="padding: 6px 8px;">${row.directeur_enquete || 'Non renseigné'}</td>` : ''}
+                    <td style="padding: 6px 8px;">${escapeHtml(row.dc_id || '')}</td>
+                    <td style="padding: 6px 8px;">${escapeHtml(row.date_ctrl || '')}</td>
+                    <td style="padding: 6px 8px; font-weight: 600; color: ${color};">${escapeHtml(resText)}</td>
+                    <td style="padding: 6px 8px;">${escapeHtml(row.domaine || '')}</td>
+                    <td style="padding: 6px 8px;">${escapeHtml(row.theme || '')}</td>
+                    <td style="padding: 6px 8px;">${escapeHtml(row.type_action || 'Non renseigné')}</td>
+                    <td style="padding: 6px 8px;">${escapeHtml(row.type_usager || '')}</td>
+                    <td style="padding: 6px 8px;">${escapeHtml(communeText)}</td>
+                    ${showDirecteur ? `<td style="padding: 6px 8px;">${escapeHtml(row.directeur_enquete || 'Non renseigné')}</td>` : ''}
                 `;
                 tableBody.appendChild(tr);
             });

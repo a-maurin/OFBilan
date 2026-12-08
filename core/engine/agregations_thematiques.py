@@ -173,7 +173,7 @@ def _run_aggregations(
         results["agg_commune"] = agg_c
 
     # PEJ par thème/domaine
-    if not pej_filtered.empty:
+    if not pej_filtered.empty and not is_externe:
         for col in ("THEME", "DOMAINE"):
             if col in pej_filtered.columns:
                 agg_pej = (
@@ -411,7 +411,7 @@ def _run_aggregations(
     # PEJ : infractions (par NATINF) pour le tableau PDF.
     # Si le volume PEJ est faible (< 10), on conserve toute la liste.
     # Sinon, on limite au top 10 pour garder un tableau lisible.
-    if not pej_filtered.empty:
+    if not pej_filtered.empty and not is_externe:
         natinf_col = "NATINF_PEJ" if "NATINF_PEJ" in pej_filtered.columns else "NATINF"
         if natinf_col in pej_filtered.columns:
             pej_counts = (
@@ -500,14 +500,16 @@ def _export_csv(
     out_dir: Path,
     profile: dict,
     code_norm: str,
+    diffusion: str = "interne",
 ) -> None:
     """Exporte tous les CSV dans le dossier de sortie."""
     profil_id = profile["id"]
     base_prefix = profile.get("_export_prefix") or profil_id
     prefix = f"{base_prefix}_{code_norm}" if str(code_norm).strip() else base_prefix
     root = PROJECT_ROOT
+    is_externe = str(diffusion).strip().lower() == "externe"
     # Points filtrés
-    if not point_filtered.empty:
+    if not point_filtered.empty and not is_externe:
         cols = [c for c in [
             "fid", "dc_id", "nom_dossie", "nom_dossier", "date_ctrl", "num_depart",
             "nom_commun", "insee_comm", "dr", "entit_ctrl",
@@ -622,7 +624,7 @@ def _export_csv(
         )
 
     # PEJ
-    if not pej_filtered.empty:
+    if not pej_filtered.empty and not is_externe:
         cols = [c for c in [
             "DC_ID", "DATE_REF", "NATINF_PEJ", "DOMAINE", "THEME",
             "TYPE_ACTION", "DUREE_PEJ", "CLOTUR_PEJ", "SUITE",
@@ -692,7 +694,7 @@ def _export_csv(
         )
 
     # PA
-    if not pa_filtered.empty:
+    if not pa_filtered.empty and not is_externe:
         pa_filtered.to_csv(out_dir / f"pa_{prefix}.csv", sep=";", index=False)
         try:
             from core.common.utilitaires_metier import filter_points_induisant_pa
@@ -727,7 +729,7 @@ def _export_csv(
         )
 
     # PVe
-    if not pve_filtered.empty:
+    if not pve_filtered.empty and not is_externe:
         pve_filtered.to_csv(out_dir / f"pve_{prefix}.csv", sep=";", index=False)
         try:
             import geopandas as gpd

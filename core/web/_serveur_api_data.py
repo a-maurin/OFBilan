@@ -38,9 +38,24 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
                 
         log_debug("=== NOUVELLE REQUÊTE /api/data ===")
         
-        content_length = int(self.headers['Content-Length'])
-        post_data = self.rfile.read(content_length)
-        params = json.loads(post_data.decode('utf-8'))
+        if hasattr(self, "_read_json_body"):
+            params = self._read_json_body()
+            if params is None:
+                return
+        else:
+            raw_len = self.headers.get("Content-Length") if hasattr(self, "headers") and self.headers else None
+            if raw_len is None:
+                self.send_response(411)
+                self.end_headers()
+                return
+            content_length = int(raw_len)
+            max_bytes = getattr(srv, "MAX_POST_BODY_BYTES", 5 * 1024 * 1024)
+            if content_length < 0 or content_length > max_bytes:
+                self.send_response(413 if content_length > max_bytes else 400)
+                self.end_headers()
+                return
+            post_data = self.rfile.read(content_length)
+            params = json.loads(post_data.decode('utf-8'))
         log_debug(f"Params décodés: {params}")
 
         from core.common.chargeurs_donnees import load_point_ctrl, load_pej, load_pa, load_pve

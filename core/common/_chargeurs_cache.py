@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import hmac
 import json
 import logging
+import os
 import pickle
+import secrets
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Union
@@ -44,7 +47,8 @@ def _get_cache_dir(root: Optional[Path] = None) -> Path:
             cache_dir = root / "data" / "cache"
         else:
             cache_dir = get_app_data_dir() / "cache"
-    except Exception:
+    except Exception as exc:
+        logger.debug("Repli _get_cache_dir : %s", exc)
         cache_dir = (root if root is not None else Path.home()) / "data" / "cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     return cache_dir
@@ -60,8 +64,8 @@ def clear_disk_cache() -> int:
                 try:
                     p.unlink(missing_ok=True)
                     deleted += 1
-                except OSError:
-                    pass
+                except OSError as exc:
+                    logger.debug("Suppression cache '%s' impossible : %s", p, exc)
     return deleted
 
 
@@ -129,8 +133,40 @@ def get_source_files_metadata(root: Path) -> List[Dict[str, str]]:
     return results
 
 
+def _get_cache_hmac_key(cache_dir: Path) -> bytes:
+    """Retourne la clé HMAC-SHA256 dédiée au cache disque (stockée hors du dossier cache)."""
+    key_path = cache_dir.parent / ".cache_hmac.key"
+    if key_path.exists():
+        try:
+            raw = key_path.read_text(encoding="utf-8").strip()
+            if len(raw) >= 64:
+                return bytes.fromhex(raw)
+        except Exception as exc:
+            logger.warning("Clé HMAC du cache illisible (%s), régénération : %s", key_path, exc)
+    key = secrets.token_bytes(32)
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    key_path.write_text(key.hex(), encoding="utf-8")
+    try:
+        os.chmod(key_path, 0o600)
+    except OSError as exc:
+        logger.debug("Impossible de restreindre les droits de %s : %s", key_path, exc)
+    return key
+
+
+def _compute_file_hmac(key: bytes, file_path: Path) -> str:
+    """Calcule le HMAC-SHA256 d'un fichier binaire par blocs."""
+    mac = hmac.new(key, digestmod=hashlib.sha256)
+    with open(file_path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            mac.update(chunk)
+    return mac.hexdigest()
+
+
 def _load_disk_cache(root: Path, cache_key: str, files_sig: str) -> Optional[pd.DataFrame]:
-    """Charge un DataFrame depuis le cache disque si sa signature correspond."""
+    """Charge un DataFrame depuis le cache disque si sa signature et son HMAC correspondent."""
     cd = _cd()
     try:
         cache_dir = cd._get_cache_dir(root)
@@ -145,6 +181,21 @@ def _load_disk_cache(root: Path, cache_key: str, files_sig: str) -> Optional[pd.
 
         if meta.get("files_sig") != files_sig:
             logger.info("Cache disque '%s' obsolète (fichiers sources modifiés).", cache_key)
+            return None
+
+        expected_hmac = meta.get("hmac_sha256")
+        if not isinstance(expected_hmac, str) or not expected_hmac:
+            logger.warning("Cache disque '%s' rejeté (signature HMAC absente) : régénération.", cache_key)
+            meta_file.unlink(missing_ok=True)
+            data_file.unlink(missing_ok=True)
+            return None
+
+        key = _get_cache_hmac_key(cache_dir)
+        actual_hmac = _compute_file_hmac(key, data_file)
+        if not hmac.compare_digest(expected_hmac, actual_hmac):
+            logger.warning("Cache disque '%s' rejeté (signature HMAC invalide) : régénération.", cache_key)
+            meta_file.unlink(missing_ok=True)
+            data_file.unlink(missing_ok=True)
             return None
 
         logger.info("Chargement rapide depuis le cache disque : %s", cache_key)
@@ -175,8 +226,12 @@ def _save_disk_cache(root: Path, cache_key: str, files_sig: str, df: pd.DataFram
 
         tmp_data_file.replace(data_file)
 
+        key = _get_cache_hmac_key(cache_dir)
+        hmac_sig = _compute_file_hmac(key, data_file)
         meta = {
+            "format_version": 2,
             "files_sig": files_sig,
+            "hmac_sha256": hmac_sig,
             "rows": len(df),
             "cols": len(df.columns),
         }

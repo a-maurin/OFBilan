@@ -144,9 +144,9 @@ def handle_api_update_sources(self: Any, srv: Any) -> None:
 def handle_api_generate(self: Any, srv: Any) -> None:
     """Lance point_entree_cli.py en sous-processus et diffuse sa sortie."""
     try:
-        content_length = int(self.headers['Content-Length'])
-        post_data = self.rfile.read(content_length)
-        params = json.loads(post_data.decode('utf-8'))
+        params = self._read_json_body()
+        if params is None:
+            return
 
         cmd = srv._build_generate_cli_cmd(params)
 
@@ -175,8 +175,8 @@ def handle_api_generate(self: Any, srv: Any) -> None:
             try:
                 with open(run_log_file, "a", encoding="utf-8") as f_log:
                     f_log.write(cmd_header)
-            except Exception:
-                pass
+            except Exception as exc_log:
+                srv.logger.debug("Écriture journal génération impossible : %s", exc_log)
 
         try:
             # On force PYTHONPATH pour que le module ofbilan soit résolu correctement

@@ -19,8 +19,8 @@
 ========================================================================================
 SCRIPT DE SYNCHRONISATION : RECUPERATION DES SOURCES NETWORK (`fetch_sources.py`)
 ========================================================================================
-Ce script automatise la synchronisation des bases de données de police depuis les partages
-réseau de l'OFB (`\\\\domaine.interne\\dfs\\COMMUNS\\...`) vers le dossier local `data/sources/`.
+Ce script automatise la synchronisation des bases de données de police depuis le partage
+réseau configuré (`OFBILAN_SOURCES_SERVER_ROOT` ou `sources_server.local.txt`) vers `data/sources/`.
 
 Rôles :
   1. Synchronisation différentielle sécurisée avec restauration locale depuis `data/sources_archive/`.
@@ -37,11 +37,27 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-# Chemins
-SERVER_ROOT = Path(r"\\SERVEUR_DFS\PARTAGE\SOURCES")
-PVE_DIR = SERVER_ROOT / "PVe" / "Statistiques"
-PEJ_PA_DIR = SERVER_ROOT / "OSCEAN" / "1-Données" / "suivi_procedures"
-SIG_DIR = SERVER_ROOT / "OSCEAN" / "2-Carto"
+# Chemins (externalisés hors dépôt : variable d'environnement ou fichier local ignoré par Git)
+_LOCAL_SERVER_FILE = Path(__file__).resolve().parent / "sources_server.local.txt"
+
+
+def _resolve_server_root() -> Optional[Path]:
+    """Résout la racine réseau des sources depuis OFBILAN_SOURCES_SERVER_ROOT ou sources_server.local.txt."""
+    env_val = os.environ.get("OFBILAN_SOURCES_SERVER_ROOT", "").strip()
+    if env_val:
+        return Path(env_val)
+    if _LOCAL_SERVER_FILE.is_file():
+        for line in _LOCAL_SERVER_FILE.read_text(encoding="utf-8").splitlines():
+            clean = line.strip()
+            if clean and not clean.startswith("#"):
+                return Path(clean)
+    return None
+
+
+SERVER_ROOT: Optional[Path] = _resolve_server_root()
+PVE_DIR: Optional[Path] = SERVER_ROOT / "PVe" / "Statistiques" if SERVER_ROOT else None
+PEJ_PA_DIR: Optional[Path] = SERVER_ROOT / "OSCEAN" / "1-Données" / "suivi_procedures" if SERVER_ROOT else None
+SIG_DIR: Optional[Path] = SERVER_ROOT / "OSCEAN" / "2-Carto" if SERVER_ROOT else None
 
 LOCAL_ROOT = Path(__file__).resolve().parents[2]
 LOCAL_SOURCES = LOCAL_ROOT / "data" / "sources"
@@ -349,6 +365,14 @@ def main():
             MARKER_FILE.unlink()
         except OSError:
             pass
+
+    if PVE_DIR is None or PEJ_PA_DIR is None or SIG_DIR is None:
+        print(
+            "[ERREUR] Chemin serveur des sources non configuré.\n"
+            "Définissez la variable d'environnement OFBILAN_SOURCES_SERVER_ROOT ou créez "
+            f"{_LOCAL_SERVER_FILE} (voir sources_server.local.txt.example)."
+        )
+        sys.exit(1)
 
     archive_session_dir = ARCHIVE_DIR / datetime.now().strftime("%Y%m%d_%H%M%S")
 

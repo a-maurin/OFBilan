@@ -489,6 +489,12 @@ Composants principaux :
     </footer>
     <script src="app.js?v=1.1.0"></script>
     <script>
+        function getCsrfHeaders(extra = {}) {
+            const meta = document.querySelector('meta[name="ofbilan-csrf"]');
+            const token = window.__OFBILAN_CSRF_TOKEN__ || (meta ? meta.getAttribute('content') : '') || '';
+            return token ? Object.assign({}, extra, { 'X-OFBilan-CSRF': token }) : Object.assign({}, extra);
+        }
+
         function restartServer() {
             if (confirm('Voulez-vous vraiment redémarrer le serveur local ?\n(Nécessaire uniquement si vous avez mis à jour les données géographiques brutes)')) {
                 // Montrer l'écran de chargement immédiatement
@@ -500,7 +506,10 @@ Composants principaux :
                     <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
                 </div>`;
 
-                fetch('/api/restart').catch(() => { });
+                fetch('/api/restart', {
+                    method: 'POST',
+                    headers: getCsrfHeaders()
+                }).catch(() => { });
 
                 let retries = 0;
                 function pollServer() {
@@ -534,7 +543,11 @@ Composants principaux :
 
         function shutdownServer() {
             if (confirm('Voulez-vous vraiment éteindre le serveur local ?\nVous devrez relancer le script pour utiliser à nouveau l\'application.')) {
-                fetch('/api/shutdown', { keepalive: true }).catch(() => { });
+                fetch('/api/shutdown', {
+                    method: 'POST',
+                    headers: getCsrfHeaders(),
+                    keepalive: true
+                }).catch(() => { });
                 document.body.innerHTML = `
                 <div style="display:flex;justify-content:center;align-items:center;height:100vh;background-color:#1e293b;color:white;flex-direction:column;font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
                     <div style="font-size: 3rem; margin-bottom: 20px;">⏻</div>
@@ -688,7 +701,7 @@ Composants principaux :
             try {
                 const res = await fetch('/api/settings', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: getCsrfHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify(payload)
                 });
                 if (!res.ok) {
@@ -711,7 +724,10 @@ Composants principaux :
         async function clearCacheAction() {
             if (!confirm('Voulez-vous vraiment vider le cache des données ?\nLes index et calculs temporaires locaux seront purgés.')) return;
             try {
-                const res = await fetch('/api/cache/clear');
+                const res = await fetch('/api/cache/clear', {
+                    method: 'POST',
+                    headers: getCsrfHeaders()
+                });
                 const data = await res.json();
                 alert(data.message || 'Cache vidé avec succès.');
             } catch (err) {
@@ -721,7 +737,10 @@ Composants principaux :
 
         async function openLogsAction() {
             try {
-                const res = await fetch('/api/logs/open');
+                const res = await fetch('/api/logs/open', {
+                    method: 'POST',
+                    headers: getCsrfHeaders()
+                });
                 const data = await res.json();
                 if (!data.success) alert('Impossible d\'ouvrir le dossier des journaux : ' + (data.error || ''));
             } catch (err) {

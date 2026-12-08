@@ -305,6 +305,7 @@ def analyse_pej_pa_global(
     echelle: str = "departement",
     code: str = "21",
     gdf_faits: pd.DataFrame | None = None,
+    diffusion: str = "interne",
 ) -> None:
     """PEJ et PA du departement (ENTITE_ORIGINE_PROCEDURE == SD{code} pour les PEJ), tous domaines/themes."""
     natinf_ref = load_natinf_ref(root)
@@ -381,17 +382,19 @@ def analyse_pej_pa_global(
 
     pd.DataFrame([{"nb_pej_global": len(pej_dept)}]).to_csv(out_dir / "pej_global_resume.csv", sep=";", index=False)
 
-    pej_detail = _build_global_proc_detail(
-        pej_dept, "PEJ", ["NUM_DOSSIER", "DC_ID"], ["DATE_FAITS", "DATE_REF"], ["NOM_COM", "COMMUNE_LIB", "LIBELLE_COMMUNE_FAITS", "NOM_COM_FAITS", "nom_commune", "COMMUNE"], ["THEME", "NATINF_PEJ"], ["DOMAINE"]
-    )
-    if not pej_detail.empty and "DC_ID" in pej_dept.columns:
-        pej_detail["commune"] = pej_detail["commune"].astype(object)
-        pej_dc_str = pej_dept["DC_ID"].astype(str).astype(object).str.strip().str.replace(r"\.0$", "", regex=True)
-        mapped_communes = pej_dc_str.map(nom_commune_by_dc)
-        mask = pej_detail["commune"].isna() | pej_detail["commune"].isin(["n.d.", "nan", "", "INC", "ND"])
-        pej_detail.loc[mask, "commune"] = mapped_communes[mask]
-        pej_detail["commune"] = pej_detail["commune"].fillna("n.d.")
-    pej_detail.to_csv(out_dir / "pej_detail.csv", sep=";", index=False)
+    is_externe = str(diffusion).strip().lower() == "externe"
+    if not is_externe:
+        pej_detail = _build_global_proc_detail(
+            pej_dept, "PEJ", ["NUM_DOSSIER", "DC_ID"], ["DATE_FAITS", "DATE_REF"], ["NOM_COM", "COMMUNE_LIB", "LIBELLE_COMMUNE_FAITS", "NOM_COM_FAITS", "nom_commune", "COMMUNE"], ["THEME", "NATINF_PEJ"], ["DOMAINE"]
+        )
+        if not pej_detail.empty and "DC_ID" in pej_dept.columns:
+            pej_detail["commune"] = pej_detail["commune"].astype(object)
+            pej_dc_str = pej_dept["DC_ID"].astype(str).astype(object).str.strip().str.replace(r"\.0$", "", regex=True)
+            mapped_communes = pej_dc_str.map(nom_commune_by_dc)
+            mask = pej_detail["commune"].isna() | pej_detail["commune"].isin(["n.d.", "nan", "", "INC", "ND"])
+            pej_detail.loc[mask, "commune"] = mapped_communes[mask]
+            pej_detail["commune"] = pej_detail["commune"].fillna("n.d.")
+        pej_detail.to_csv(out_dir / "pej_detail.csv", sep=";", index=False)
 
     pa_lignes = points_as_pa_lignes(point)
 
@@ -416,11 +419,12 @@ def analyse_pej_pa_global(
     nb_pa = count_pa_induites_par_controles(point)
     pd.DataFrame([{"nb_pa_global": nb_pa}]).to_csv(out_dir / "pa_global_resume.csv", sep=";", index=False)
 
-    point_pa = filter_points_induisant_pa(point)
-    pa_detail = _build_global_proc_detail(
-        point_pa, "PA", ["dc_id", "numero"], ["date_ctrl", "date"], ["nom_commune", "commune", "COMMUNE_LIB", "LIBELLE_COMMUNE_FAITS"], ["theme", "thematique"], ["DOMAINE", "domaine"]
-    )
-    pa_detail.to_csv(out_dir / "pa_detail.csv", sep=";", index=False)
+    if not is_externe:
+        point_pa = filter_points_induisant_pa(point)
+        pa_detail = _build_global_proc_detail(
+            point_pa, "PA", ["dc_id", "numero"], ["date_ctrl", "date"], ["nom_commune", "commune", "COMMUNE_LIB", "LIBELLE_COMMUNE_FAITS"], ["theme", "thematique"], ["DOMAINE", "domaine"]
+        )
+        pa_detail.to_csv(out_dir / "pa_detail.csv", sep=";", index=False)
 
     if "type_usager" in point.columns:
         proc_ud = agg_procedures_dossiers_par_domaine(
@@ -451,7 +455,11 @@ def analyse_pej_pa_global(
             )
 
 
-def analyse_pve_global(pve: pd.DataFrame, out_dir: Path) -> None:
+def analyse_pve_global(
+    pve: pd.DataFrame,
+    out_dir: Path,
+    diffusion: str = "interne",
+) -> None:
     """PVe du departement, tous NATINF."""
     nb_pve = len(pve)
     pd.DataFrame([{"nb_pve_global": nb_pve}]).to_csv(out_dir / "pve_global_resume.csv", sep=";", index=False)
@@ -544,21 +552,22 @@ def analyse_pve_global(pve: pd.DataFrame, out_dir: Path) -> None:
     pve_par_domaine.to_csv(out_dir / "pve_global_par_domaine.csv", sep=";", index=False)
     pve_par_action.to_csv(out_dir / "pve_global_par_action.csv", sep=";", index=False)
 
-    pve_detail = _build_global_proc_detail(
-        pve, "PVe", ["INF-ID"], ["INF-DATE-MIF", "INF-DATE-INTG", "INF-DATE", "INF-DATE-I", "INF_DATE", "DATE_FAITS"], ["COMMUNE_LIB", "INF-LIEU", "COMMUNE", "NOM_COM", "INF-INSEE", "INSEE_DEP"], ["INF-NATINF"], ["DOMAINE"]
-    )
-    if not pve_detail.empty and "numero" in pve_detail.columns:
-        communes_ref = load_communes_noms(_ROOT)
-        if communes_ref:
-            mapped_com = pve_detail["commune"].astype(str).str.zfill(5).map(communes_ref)
-            pve_detail["commune"] = mapped_com.fillna(pve_detail["commune"])
+    if str(diffusion).strip().lower() != "externe":
+        pve_detail = _build_global_proc_detail(
+            pve, "PVe", ["INF-ID"], ["INF-DATE-MIF", "INF-DATE-INTG", "INF-DATE", "INF-DATE-I", "INF_DATE", "DATE_FAITS"], ["COMMUNE_LIB", "INF-LIEU", "COMMUNE", "NOM_COM", "INF-INSEE", "INSEE_DEP"], ["INF-NATINF"], ["DOMAINE"]
+        )
+        if not pve_detail.empty and "numero" in pve_detail.columns:
+            communes_ref = load_communes_noms(_ROOT)
+            if communes_ref:
+                mapped_com = pve_detail["commune"].astype(str).str.zfill(5).map(communes_ref)
+                pve_detail["commune"] = mapped_com.fillna(pve_detail["commune"])
 
-        natinf_ref = load_natinf_ref(_ROOT)
-        if not natinf_ref.empty:
-            codes = pve_detail["thematique"].astype(str).str.extract(r"(\d+)", expand=False)
-            mapped_th = codes.map(natinf_ref.set_index("numero_natinf")["libelle_natinf"])
-            pve_detail["thematique"] = mapped_th.fillna(pve_detail["thematique"])
-    pve_detail.to_csv(out_dir / "pve_detail.csv", sep=";", index=False)
+            natinf_ref = load_natinf_ref(_ROOT)
+            if not natinf_ref.empty:
+                codes = pve_detail["thematique"].astype(str).str.extract(r"(\d+)", expand=False)
+                mapped_th = codes.map(natinf_ref.set_index("numero_natinf")["libelle_natinf"])
+                pve_detail["thematique"] = mapped_th.fillna(pve_detail["thematique"])
+        pve_detail.to_csv(out_dir / "pve_detail.csv", sep=";", index=False)
 
 
 def _build_temporal_indicators(
@@ -741,11 +750,15 @@ def run_profile_aggregations(
     date_fin: pd.Timestamp,
     pej_global: pd.DataFrame | None = None,
     gdf_faits: pd.DataFrame | None = None,
+    diffusion: str = "interne",
 ) -> None:
     """Adapter d'agrégations piloté par profil YAML."""
     analyse_controles_global(point, out_dir)
-    analyse_pej_pa_global(root, point, pa, pej, out_dir, echelle=echelle, code=code, gdf_faits=gdf_faits)
-    analyse_pve_global(pve, out_dir)
+    analyse_pej_pa_global(
+        root, point, pa, pej, out_dir,
+        echelle=echelle, code=code, gdf_faits=gdf_faits, diffusion=diffusion,
+    )
+    analyse_pve_global(pve, out_dir, diffusion=diffusion)
     if "categories_chasse" in profile and profile["categories_chasse"]:
         analyse_categories_chasse(point, pve, pej, profile["categories_chasse"], out_dir=out_dir)
     if ventilation_mode == "annuelle":

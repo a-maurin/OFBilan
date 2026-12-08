@@ -121,6 +121,7 @@ def test_shutdown_execution_no_name_error(monkeypatch):
 
     handler = serveur_mod.Handler.__new__(serveur_mod.Handler)
     handler.path = "/api/shutdown"
+    handler.headers = {"X-OFBilan-CSRF": serveur_mod.CSRF_TOKEN}
     handler.send_response = MagicMock()
     handler.send_header = MagicMock()
     handler.end_headers = MagicMock()

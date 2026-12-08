@@ -116,3 +116,10 @@ releases/
 docs/notice_methodologique_bilan.md
 courriel_test_deploiement.md
 courriel_test_deploiement.html
+
+############################
+# Configuration locale poste / réseau (non versionnée)
+############################
+core/cartographie/qgis_python_path.txt
+scripts/donnees/sources_server.local.txt
+scripts/deploiement/deploy_target.local.txt

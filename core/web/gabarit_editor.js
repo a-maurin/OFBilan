@@ -580,12 +580,18 @@
         await executeSaveGabarit(copyData);
     };
 
+    function getCsrfHeaders(extra = {}) {
+        const meta = document.querySelector('meta[name="ofbilan-csrf"]');
+        const token = window.__OFBILAN_CSRF_TOKEN__ || (meta ? meta.getAttribute('content') : '') || '';
+        return token ? Object.assign({}, extra, { "X-OFBilan-CSRF": token }) : Object.assign({}, extra);
+    }
+
     async function executeSaveGabarit(dataObj) {
         try {
             showGabaritToast("Sauvegarde en cours...", false);
             const res = await fetch("/api/gabarits/save", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: getCsrfHeaders({ "Content-Type": "application/json" }),
                 body: JSON.stringify({ gabarit: dataObj })
             });
             const json = await res.json();
@@ -617,7 +623,7 @@
             showGabaritToast("Suppression en cours...", false);
             const res = await fetch("/api/gabarits/delete", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: getCsrfHeaders({ "Content-Type": "application/json" }),
                 body: JSON.stringify({ gabarit_id: currentGabaritData.gabarit_id })
             });
             const json = await res.json();
@@ -662,7 +668,7 @@
                 showGabaritToast("Importation en cours...", false);
                 const res = await fetch("/api/gabarits/import", {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: getCsrfHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify({ yaml_content: yamlStr, file_stem: file.name.replace(/\.yaml$/i, "") })
                 });
                 const json = await res.json();

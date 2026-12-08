@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Aguirre MAURIN
+﻿# Copyright (C) 2026 Aguirre MAURIN
 #
 # Ce programme est un logiciel libre : vous pouvez le redistribuer et/ou le modifier
 # selon les termes de la Licence Publique Générale GNU (GPL) telle que publiée par
@@ -19,12 +19,15 @@
 .SYNOPSIS
     Script de nettoyage complet du poste client pour OFBilan.
 .DESCRIPTION
-    Supprime toutes les traces locales du programme (raccourcis Bureau, cache,
-    paramètres utilisateur, relais QGIS et exports) afin de simuler l'état d'un
-    poste vierge n'ayant jamais installé OFBilan.
+    Supprime les traces locales du programme (raccourcis Bureau, cache,
+    parametres utilisateur et relais QGIS) afin de simuler l'etat d'un
+    poste vierge n'ayant jamais installe OFBilan.
+    Par defaut, le dossier des bilans generes (Documents\OFBilan_Exports)
+    est conserve ; utilisez -SupprimerExports pour demander sa suppression.
 #>
 param (
-    [switch]$Force
+    [switch]$Force,
+    [switch]$SupprimerExports
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -50,7 +53,11 @@ if (-not $Force) {
     Write-Host " - Les donnees locales et caches (%LOCALAPPDATA%\OFBilan)" -ForegroundColor Gray
     Write-Host " - Les preferences de l'utilisateur (~/.ofbilan)" -ForegroundColor Gray
     Write-Host " - Les relais QGIS dans tous les profils utilisateur" -ForegroundColor Gray
-    Write-Host " - Le dossier des bilans generes (Documents\OFBilan_Exports)" -ForegroundColor Gray
+    if ($SupprimerExports) {
+        Write-Host " - Le dossier des bilans generes (Documents\OFBilan_Exports) apres confirmation dediee" -ForegroundColor Yellow
+    } else {
+        Write-Host " [CONSERVE] Le dossier des bilans generes (Documents\OFBilan_Exports) ne sera pas supprime" -ForegroundColor Green
+    }
     Write-Host ""
     
     $confirmation = Read-Host "Confirmez-vous la reinitialisation complete de ce poste ? (O/N)"
@@ -160,17 +167,24 @@ if (Test-Path -LiteralPath $profilesBase) {
     Write-Host "  [INFO] Aucun profil QGIS detecte sur ce poste." -ForegroundColor Gray
 }
 
-# 7. Suppression du dossier des exports
+# 7. Gestion du dossier des exports (conserve par defaut)
 Write-Host ""
-Write-Host "[5/5] Suppression du dossier des exports..." -ForegroundColor Yellow
+Write-Host "[5/5] Verification du dossier des exports..." -ForegroundColor Yellow
 $myDocs = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::MyDocuments)
 $exportsDir = Join-Path $myDocs "OFBilan_Exports"
-if (Test-Path -LiteralPath $exportsDir) {
-    try {
-        Remove-Item -LiteralPath $exportsDir -Recurse -Force -ErrorAction Stop
-        Write-Host "  [OK] Dossier supprime : Documents\OFBilan_Exports" -ForegroundColor Green
-    } catch {
-        Write-Host "  [ATTENTION] Echec lors de la suppression de $exportsDir : $_" -ForegroundColor Red
+if (-not $SupprimerExports) {
+    Write-Host "  [INFO] Dossier des exports conserve (Documents\OFBilan_Exports). Utilisez -SupprimerExports pour le supprimer." -ForegroundColor Cyan
+} elseif (Test-Path -LiteralPath $exportsDir) {
+    $confirmExports = Read-Host "ATTENTION : confirmez-vous la suppression definitive de Documents\OFBilan_Exports ? (O/N)"
+    if ($confirmExports -match "^[oOyY]") {
+        try {
+            Remove-Item -LiteralPath $exportsDir -Recurse -Force -ErrorAction Stop
+            Write-Host "  [OK] Dossier supprime : Documents\OFBilan_Exports" -ForegroundColor Green
+        } catch {
+            Write-Host "  [ATTENTION] Echec lors de la suppression de $exportsDir : $_" -ForegroundColor Red
+        }
+    } else {
+        Write-Host "  [INFO] Suppression de Documents\OFBilan_Exports annulee par l'utilisateur." -ForegroundColor Yellow
     }
 } else {
     Write-Host "  [INFO] Dossier absent : Documents\OFBilan_Exports" -ForegroundColor Gray

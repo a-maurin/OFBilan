@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Aguirre MAURIN
+﻿# Copyright (C) 2026 Aguirre MAURIN
 #
 # Ce programme est un logiciel libre : vous pouvez le redistribuer et/ou le modifier
 # selon les termes de la Licence Publique Générale GNU (GPL) telle que publiée par
@@ -21,7 +21,7 @@
 .DESCRIPTION
     Copie le programme en miroir strict sans les fichiers de developpement,
     ni les donnees lourdes, ni les caches, ni les tests.
-    Detecte automatiquement le partage reseau cible (\\SERVEUR_INTERNE\PARTAGE\OFBilan\programme) et preserve data/sources.
+    Lit la cible reseau depuis -Destination, $env:OFBILAN_DEPLOY_DESTINATION ou deploy_target.local.txt et preserve data/sources.
 #>
 param (
     [string]$Destination
@@ -40,7 +40,24 @@ Write-Host "Source locale : $ProjectRoot" -ForegroundColor Gray
 
 # 1. Detection du chemin cible reseau
 if (-not $PSBoundParameters.ContainsKey('Destination') -or -not $Destination) {
-    $Destination = "\\SERVEUR_INTERNE\PARTAGE\OFBilan\programme"
+    if ($env:OFBILAN_DEPLOY_DESTINATION) {
+        $Destination = $env:OFBILAN_DEPLOY_DESTINATION.Trim()
+    } else {
+        $localTargetFile = Join-Path $PSScriptRoot "deploy_target.local.txt"
+        if (Test-Path -LiteralPath $localTargetFile) {
+            $firstLine = Get-Content -LiteralPath $localTargetFile -Encoding UTF8 |
+                Where-Object { $_ -and -not $_.Trim().StartsWith("#") } |
+                Select-Object -First 1
+            if ($firstLine) {
+                $Destination = $firstLine.Trim()
+            }
+        }
+    }
+}
+if (-not $Destination) {
+    Write-Host "[ERREUR] Cible de deploiement non configuree." -ForegroundColor Red
+    Write-Host "Passez -Destination, definissez OFBILAN_DEPLOY_DESTINATION ou creez scripts\deploiement\deploy_target.local.txt (voir .example)." -ForegroundColor Yellow
+    exit 1
 }
 
 Write-Host "Cible reseau  : $Destination" -ForegroundColor Gray
