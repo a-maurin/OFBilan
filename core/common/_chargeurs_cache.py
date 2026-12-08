@@ -85,7 +85,8 @@ def _compute_files_signature(files: List[Path]) -> str:
 def get_source_files_metadata(root: Path) -> List[Dict[str, str]]:
     """Retourne la liste des métadonnées des fichiers sources sous data/sources/ (y compris sous-dossiers récursifs SIG) pour la traçabilité en annexe."""
     from datetime import datetime
-    sources_dir = root / "data" / "sources"
+    from core.chemins_projet import resolve_data_root
+    sources_dir = resolve_data_root(root) / "data" / "sources"
     if not sources_dir.exists():
         return []
 

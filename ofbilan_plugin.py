@@ -30,11 +30,13 @@ Rôles principaux :
   3. `unload()` : nettoyage des boutons et arrêt propre du serveur web à la fermeture de QGIS.
 ========================================================================================
 """
+from __future__ import annotations
+
 import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 try:
     from .core.web.lanceur_fenetre import ouvrir_fenetre_app
@@ -50,14 +52,33 @@ from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QAction, QMessageBox
 
 
+def _resolve_remote_root(plugin_dir: Path) -> Optional[str]:
+    """Lit source_serveur.txt pour localiser la racine serveur distante (miroir SSD)."""
+    candidates = []
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        candidates.append(Path(local_app_data) / "OFBilan" / "source_serveur.txt")
+    candidates.append(plugin_dir.parent / "source_serveur.txt")
+    candidates.append(Path.home() / ".ofbilan" / "source_serveur.txt")
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                raw = candidate.read_text(encoding="utf-8-sig").strip()
+                if raw:
+                    return raw
+        except OSError:
+            continue
+    return None
+
+
 class OFBilanPlugin:
     """Plugin QGIS pour lancer OFBilan."""
 
     def __init__(self, iface: Any) -> None:
         self.iface = iface
         self.plugin_dir = Path(__file__).resolve().parent
-        self.action: QAction | None = None
-        self.server_process: subprocess.Popen[bytes] | None = None
+        self.action: Optional[QAction] = None
+        self.server_process: Optional[subprocess.Popen] = None
 
     def initGui(self) -> None:
         """Initialise l'interface QGIS (bouton de barre d'outils et menu)."""
@@ -81,13 +102,17 @@ class OFBilanPlugin:
 
         if self.server_process and self.server_process.poll() is None:
             self.server_process.terminate()
+            try:
+                self.server_process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.server_process.kill()
 
     def run(self) -> None:
         """Logique exécutée au clic sur le bouton."""
-        port = 8000
+        port = 5000
         try:
             from .core.parametres_utilisateur import lire_parametres
-            port = int(lire_parametres().get("tech", {}).get("port_serveur", 8000))
+            port = int(lire_parametres().get("tech", {}).get("port_serveur", 5000))
         except (ImportError, ValueError, AttributeError, KeyError):
             pass
 
@@ -102,6 +127,10 @@ class OFBilanPlugin:
 
         env = os.environ.copy()
         env["PYTHONPATH"] = str(self.plugin_dir) + os.pathsep + env.get("PYTHONPATH", "")
+        if not env.get("OFBILAN_REMOTE_ROOT"):
+            remote_root = _resolve_remote_root(self.plugin_dir)
+            if remote_root:
+                env["OFBILAN_REMOTE_ROOT"] = remote_root
         serveur_script = self.plugin_dir / 'core' / 'web' / 'serveur.py'
 
         try:

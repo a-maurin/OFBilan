@@ -31,8 +31,11 @@ Opérations clés :
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, Tuple
+
+logger = logging.getLogger(__name__)
 
 import pandas as pd
 

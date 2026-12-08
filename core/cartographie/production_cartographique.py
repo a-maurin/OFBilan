@@ -296,9 +296,9 @@ def resolve_layers_for_config(
         
         # Override data source if an automatic GPKG export exists for this profile (Lot 3 - Filtrage Spatial)
         if layer and profil_prefix and layer_role != "pochoir" and layer_role != "contexte":
-            from core.chemins_projet import PROJECT_ROOT, get_carto_temp_dir
+            from core.chemins_projet import get_carto_temp_dir, get_sources_sig_dir
             from layer_resolver import infer_layer_role
-            carto_dirs = [get_carto_temp_dir(), PROJECT_ROOT / "data" / "sources" / "sig" / "CARTO"]
+            carto_dirs = [get_carto_temp_dir(), get_sources_sig_dir() / "CARTO"]
             role = layer_role or infer_layer_role(layer_key, layer.name())
             
             gpkg_path = None

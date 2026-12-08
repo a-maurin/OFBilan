@@ -89,6 +89,7 @@ Thumbs.db
 ############################
 pack_configuration_referentiels.zip
 installer_pack.bat
+!scripts/deploiement/installer_pack.bat
 installer_pack.7z
 
 ############################

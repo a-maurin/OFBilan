@@ -34,6 +34,10 @@ import re
 import textwrap
 import warnings
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import geopandas as gpd
 
 import matplotlib
 matplotlib.use("Agg")

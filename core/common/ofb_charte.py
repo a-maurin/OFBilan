@@ -28,11 +28,14 @@ Contenu :
   4. Classe d'animation visuelle 'Spinner' pour la console lors du traitement batch.
 ========================================================================================
 """
+import logging
 import os
 import sys
 import threading
 import time
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 # --- ACTIVATION DES CODES COULEURS ET ANIMATIONS ANSI (VT100) SUR CONSOLE WINDOWS ---
 if sys.platform == "win32":

@@ -46,6 +46,7 @@ import datetime
 import queue
 import urllib.parse
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger("ofbilan.serveur")
 CSRF_TOKEN = secrets.token_hex(32)
@@ -763,7 +764,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
 
         if parsed_path == "/api/check-sources":
-            sources_dir = SRC_DIR / "data" / "sources"
+            from core.chemins_projet import resolve_data_root
+            sources_dir = resolve_data_root(SRC_DIR) / "data" / "sources"
             needs_update = True
             if sources_dir.exists():
                 marker_file = sources_dir / ".download_complete"

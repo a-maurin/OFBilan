@@ -36,6 +36,7 @@ packages = [
   "ofbilan.cartographie",
   "ofbilan.common",
   "ofbilan.engine",
+  "ofbilan.engine.orchestration",
   "ofbilan.web"
 ]
 

@@ -24,6 +24,29 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
+def get_data_root() -> Path:
+    """Racine distante des données (OFBILAN_REMOTE_ROOT) pour le miroir SSD, avec repli sur PROJECT_ROOT."""
+    remote = os.environ.get("OFBILAN_REMOTE_ROOT", "").strip()
+    if remote:
+        remote_path = Path(remote)
+        if remote_path.is_dir():
+            return remote_path
+    return PROJECT_ROOT
+
+
+def resolve_data_root(root: Path | None = None) -> Path:
+    """Résout la racine des données pour un chemin donné (préserve tmp_path en tests)."""
+    if root is None:
+        return get_data_root()
+    try:
+        if root.resolve() == PROJECT_ROOT.resolve():
+            return get_data_root()
+    except OSError:
+        if root == PROJECT_ROOT:
+            return get_data_root()
+    return root
+
+
 def is_writable(path: Path) -> bool:
     """Vérifie si un chemin est inscriptible via un test de création de fichier temporaire."""
     try:
@@ -117,7 +140,7 @@ def get_cartes_dir() -> Path:
 
 def get_sources_dir() -> Path:
     """Dossier des sources (CSV OSCEAN, etc.)."""
-    return PROJECT_ROOT / "data" / "sources"
+    return get_data_root() / "data" / "sources"
 
 
 def get_ref_programme_dir() -> Path:
@@ -158,4 +181,4 @@ def get_qgis_project_path() -> Path:
 
 def get_sources_sig_dir() -> Path:
     """Dossier des données SIG construites à partir des sources (PVe, points de contrôle, etc.)."""
-    return PROJECT_ROOT / "data" / "sources" / "sig"
+    return get_data_root() / "data" / "sources" / "sig"

@@ -48,7 +48,7 @@ import sys
 import threading
 from functools import lru_cache
 from pathlib import Path
-from typing import List, Optional, Tuple, Union
+from typing import List, Optional, Sequence, Tuple, Union
 
 # Optimisation de lecture pour l'accès réseau distant (évite les scans récursifs SMB)
 os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
@@ -71,7 +71,7 @@ except Exception as exc:
 import numpy as np
 import re
 
-from core.chemins_projet import ref_programme
+from core.chemins_projet import ref_programme, resolve_data_root
 from core.common.utilitaires_metier import (
     coalesced_insee_series,
     extract_insee_code_series,
@@ -346,7 +346,7 @@ def load_point_ctrl(
             df_all = filtre_periode(df_all, "date_ctrl", deb_ts, fin_ts)
         return df_all
 
-    sources_sig = root / "data" / "sources" / "sig"
+    sources_sig = resolve_data_root(root) / "data" / "sources" / "sig"
     if not sources_sig.exists():
         raise FileNotFoundError(
             f"Le dossier des données SIG sources n'existe pas : {sources_sig}"
@@ -641,7 +641,7 @@ def load_pej(
                 df = df[df["DC_ID"].isna() | ~df.duplicated(subset=["DC_ID"], keep="first")]
         return df
 
-    sources = root / "data" / "sources"
+    sources = resolve_data_root(root) / "data" / "sources"
     prefix = "suivi_procedure_enq_judiciaire_"
     path = _find_latest_dated_file(sources, prefix, (".ods",))
     
@@ -776,7 +776,7 @@ def load_pa(
                     df = df[df["ENTITE_ORIGINE_PROCEDURE"].astype(str).str.strip().isin(entity_sds) | pnf_mask].copy()
         return df
 
-    sources = root / "data" / "sources"
+    sources = resolve_data_root(root) / "data" / "sources"
     path = _find_latest_dated_file(
         sources, "suivi_procedure_administrative_", (".ods",)
     )
@@ -820,7 +820,7 @@ def load_pa(
 
 def load_rech_av(root: Path) -> pd.DataFrame:
     """Charge le fichier d'export de recherche avancée pour récupérer les mots-clés."""
-    sources = root / "data" / "sources"
+    sources = resolve_data_root(root) / "data" / "sources"
     try:
         path = _find_latest_dated_file(sources, "rech_av_", (".csv",))
         if not path:
@@ -986,7 +986,7 @@ def load_pnf(root: Path) -> pd.DataFrame:
 
     for path in (
         ref_programme(root) / "tables_reference" / "communes_PNF.csv",
-        root / "data" / "sources" / "communes_PNF.csv",
+        resolve_data_root(root) / "data" / "sources" / "communes_PNF.csv",
     ):
         if path.exists():
             # index_col=False : pandas 3.x peut sinon prendre « NOM » comme index et décaler les colonnes.
@@ -1006,7 +1006,7 @@ def load_tub(root: Path) -> pd.DataFrame:
     """Charge la liste des communes TUB (référentiel)."""
     for path in (
         ref_programme(root) / "tables_reference" / "tub_communes.csv",
-        root / "data" / "sources" / "tub_communes.csv",
+        resolve_data_root(root) / "data" / "sources" / "tub_communes.csv",
     ):
         if path.exists():
             df = pd.read_csv(path, sep=";", dtype=str, encoding="latin-1")

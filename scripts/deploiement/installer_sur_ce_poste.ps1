@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Aguirre MAURIN
+﻿# Copyright (C) 2026 Aguirre MAURIN
 #
 # Ce programme est un logiciel libre : vous pouvez le redistribuer et/ou le modifier
 # selon les termes de la Licence Publique Générale GNU (GPL) telle que publiée par
@@ -113,8 +113,41 @@ if ($isNetwork) {
     $excludeDirs = @(".git", ".github", ".agents", ".cursor", ".gemini", ".vscode", ".idea", ".venv", "venv", "env", "tests", "temp", "distribution", "releases", "demo", "docs\prompts", "ref\hors_programme", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "data")
     $excludeFiles = @("*.pyc", "*.pyo", "*.pyd", "*.log", "*.tmp", "~$*.docx", "*.zip", "*.7z")
 
+    # Preserver identite.yaml locale si deja presente (copie initiale assuree sur poste vierge)
+    $localIdentite = Join-Path $LocalAppDir "config\identite.yaml"
+    if (Test-Path -LiteralPath $localIdentite) {
+        $excludeFiles += "identite.yaml"
+    }
+
+    # Sauvegarder les gabarits locaux personnalises avant /MIR
+    $localGabaritsDir = Join-Path $LocalAppDir "config\presentation\gabarits"
+    $serverGabaritsDir = Join-Path $ProjectRoot "config\presentation\gabarits"
+    $gabaritsBackupDir = $null
+    if (Test-Path -LiteralPath $localGabaritsDir) {
+        $customGabarits = Get-ChildItem -LiteralPath $localGabaritsDir -Filter "*.yaml" -File -ErrorAction SilentlyContinue | Where-Object {
+            -not (Test-Path -LiteralPath (Join-Path $serverGabaritsDir $_.Name))
+        }
+        if ($customGabarits -and $customGabarits.Count -gt 0) {
+            $gabaritsBackupDir = Join-Path $env:TEMP ("ofbilan_gabarits_bak_" + [guid]::NewGuid().ToString("N"))
+            [System.IO.Directory]::CreateDirectory($gabaritsBackupDir) | Out-Null
+            foreach ($g in $customGabarits) {
+                Copy-Item -LiteralPath $g.FullName -Destination (Join-Path $gabaritsBackupDir $g.Name) -Force
+            }
+        }
+    }
+
     $robocopyArgs = @("$ProjectRoot", "$LocalAppDir", "/MIR", "/FFT", "/MT:8", "/R:1", "/W:1", "/XD") + $excludeDirs + @("/XF") + $excludeFiles + @("/NDL", "/NJH", "/NJS")
     & robocopy @robocopyArgs | Out-Null
+
+    if ($gabaritsBackupDir -and (Test-Path -LiteralPath $gabaritsBackupDir)) {
+        if (-not (Test-Path -LiteralPath $localGabaritsDir)) {
+            [System.IO.Directory]::CreateDirectory($localGabaritsDir) | Out-Null
+        }
+        Get-ChildItem -LiteralPath $gabaritsBackupDir -Filter "*.yaml" -File | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $localGabaritsDir $_.Name) -Force
+        }
+        Remove-Item -LiteralPath $gabaritsBackupDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 
     $targetPluginDir = $LocalAppDir
 } else {

@@ -23,7 +23,7 @@ from typing import List, Optional, Union
 import numpy as np
 import pandas as pd
 
-from core.chemins_projet import ref_programme
+from core.chemins_projet import ref_programme, resolve_data_root
 from core.common.utilitaires_metier import filtre_periode
 
 logger = logging.getLogger(__name__)
@@ -42,8 +42,8 @@ def load_natinf_ref(root: Path) -> pd.DataFrame:
     for path in (
         ref_programme(root) / "tables_reference" / "liste_natinf.csv",
         ref_programme(root) / "tables_reference" / "liste-natinf-avril2023.csv",
-        root / "data" / "sources" / "liste_natinf.csv",
-        root / "data" / "sources" / "liste-natinf-avril2023.csv",
+        resolve_data_root(root) / "data" / "sources" / "liste_natinf.csv",
+        resolve_data_root(root) / "data" / "sources" / "liste-natinf-avril2023.csv",
     ):
         if not path.exists():
             continue
@@ -303,7 +303,7 @@ def load_pve(
             df = filtre_periode(df, date_col, pd.to_datetime(date_deb), pd.to_datetime(date_fin))
         return df
 
-    sources = root / "data" / "sources"
+    sources = resolve_data_root(root) / "data" / "sources"
     if not sources.exists():
         raise FileNotFoundError(f"Le dossier sources n'existe pas : {sources}")
 
@@ -445,10 +445,11 @@ def get_points_infrac_pj_path(root: Path) -> Path:
     Chemin du fichier des points infractions PJ (GPKG ou shapefile) le plus récent.
     """
     cd = _cd()
+    data_root = resolve_data_root(root)
     candidates = [
-        root / "data" / "sources" / "sig" / "point_infraction_PJ",
-        root / "data" / "sources" / "sig" / "points_infractions_pj",
-        root / "data" / "sources" / "points_infractions_pj",
+        data_root / "data" / "sources" / "sig" / "point_infraction_PJ",
+        data_root / "data" / "sources" / "sig" / "points_infractions_pj",
+        data_root / "data" / "sources" / "points_infractions_pj",
     ]
 
     for base_dir in candidates:
@@ -460,7 +461,7 @@ def get_points_infrac_pj_path(root: Path) -> Path:
             except FileNotFoundError:
                 continue
 
-    return root / "data" / "sources" / "sig" / "point_infraction_PJ" / "localisation_infrac_FAITS_00000000.gpkg"
+    return data_root / "data" / "sources" / "sig" / "point_infraction_PJ" / "localisation_infrac_FAITS_00000000.gpkg"
 
 
 def load_pej_non_localises(root: Path) -> pd.DataFrame:
@@ -468,10 +469,11 @@ def load_pej_non_localises(root: Path) -> pd.DataFrame:
     Charge le CSV des infractions PEJ non localisées (géométrie vide dans OSCEAN).
     """
     cd = _cd()
+    data_root = resolve_data_root(root)
     candidates = [
-        root / "data" / "sources" / "sig" / "point_infraction_PJ",
-        root / "data" / "sources" / "sig" / "points_infractions_pj",
-        root / "data" / "sources" / "points_infractions_pj",
+        data_root / "data" / "sources" / "sig" / "point_infraction_PJ",
+        data_root / "data" / "sources" / "sig" / "points_infractions_pj",
+        data_root / "data" / "sources" / "points_infractions_pj",
     ]
     for base_dir in candidates:
         if base_dir.exists():
@@ -949,7 +951,7 @@ def load_pj_with_geometry(
 def prepare_pve_communes_gpkg(root: Path) -> Path:
     """Prépare la couche géospatiale des PVe par commune et l'exporte en GPKG."""
     cd = _cd()
-    sources = root / "data" / "sources"
+    sources = resolve_data_root(root) / "data" / "sources"
     pve_path = _select_latest_pve_file(sources, exts=(".xlsx",))
 
     df_pve = pd.read_excel(pve_path, dtype=str)

@@ -26,24 +26,42 @@ d'extensions de QGIS.
 Fonctions principales :
   1. `classFactory(iface)` : fonction standard appelée par QGIS pour instancier la classe du plugin.
   2. `install_dependencies(iface)` : vérificateur automatique des dépendances Python requises
-     (Pandas, ReportLab, FastAPI, PyYAML, GeoPandas) déclenchant une boîte de dialogue
+     (Pandas, ReportLab, PyYAML, GeoPandas) déclenchant une boîte de dialogue
      d'installation assistée via `pip` en cas de composant manquant.
 ========================================================================================
 """
-import sys
+from __future__ import annotations
+
 import os
 import subprocess
+import sys
+import tempfile
+from typing import Any
 from qgis.PyQt.QtWidgets import QMessageBox, QProgressDialog, QApplication
 from qgis.PyQt.QtCore import Qt
 from qgis.core import QgsMessageLog, Qgis
 
-def install_dependencies(iface):
+def _get_install_log_path() -> str:
+    """Retourne un chemin inscriptible pour le journal d'installation des dépendances."""
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        log_dir = os.path.join(local_app_data, "OFBilan")
+    elif os.name != "nt":
+        log_dir = os.path.join(os.path.expanduser("~"), ".ofbilan")
+    else:
+        log_dir = os.path.join(tempfile.gettempdir(), "OFBilan")
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+        return os.path.join(log_dir, "install_dependencies.log")
+    except OSError:
+        return os.path.join(tempfile.gettempdir(), "ofbilan_install_dependencies.log")
+
+
+def install_dependencies(iface: Any) -> bool:
     """Vérifie et installe les dépendances requises via pip dans l'environnement QGIS."""
     required_packages = {
         'pandas': 'pandas',
         'reportlab': 'reportlab',
-        'fastapi': 'fastapi',
-        'uvicorn': 'uvicorn',
         'yaml': 'pyyaml',
         'geopandas': 'geopandas'
     }
@@ -74,7 +92,7 @@ def install_dependencies(iface):
             progress.setMinimumDuration(0)
             progress.show()
             
-            log_file_path = os.path.join(os.path.dirname(__file__), "install_dependencies.log")
+            log_file_path = _get_install_log_path()
             
             startupinfo = None
             creationflags = 0

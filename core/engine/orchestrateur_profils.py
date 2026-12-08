@@ -48,6 +48,7 @@ if str(_ROOT) not in sys.path:
 from core.chemins_projet import get_out_dir, get_cartes_dir, get_carto_temp_dir, PROJECT_ROOT, ref_programme
 from core.common.bilan_config import BilanConfig
 from core.common.chargeurs_donnees import (
+    enrich_with_pnforet_sig_zones,
     ensure_insee_from_communes_shp,
     get_communes_centroids_dicts,
     load_communes_noms,
@@ -64,6 +65,7 @@ from core.common.chargeurs_donnees import (
     load_tub_pnf_codes,
     merge_pej_faits_locations,
     enrich_pej_commune_from_faits_coordinates,
+    overlay_pnf_zone_from_communes_pnf_csv,
     pnf_sig_union_membership_mask,
     tub_sig_union_membership_mask,
 )
@@ -86,6 +88,8 @@ from core.common.pdf_presentation_config import (
 )
 from core.common.carte_helper import (
     ensure_maps_for_profiles,
+    expected_map_filenames,
+    resolve_map_layout,
     resolve_profile_map_paths,
 )
 from core.common.cartographie_config import (
@@ -1625,6 +1629,7 @@ def _run_engine_thematic_pipeline(
             point_filtered, pej_filtered, pa_filtered, pve_filtered,
             profile, resolved_opts, spatial, ventilation_mode=ventilation_mode,
             point_ctrl_perimetre=point_ctrl_perimetre,
+            diffusion=str(resolved_opts.get("diffusion", "externe")),
         )
 
         restrict_geo_val = str(profile.get("restrict_geo") or "").strip().lower()
@@ -1644,6 +1649,7 @@ def _run_engine_thematic_pipeline(
                 pt_21, pej_21, pa_21, pve_21,
                 profile, resolved_opts, spatial, ventilation_mode=ventilation_mode,
                 point_ctrl_perimetre=_filter_by_dept(point_ctrl_perimetre, "21") if point_ctrl_perimetre is not None else None,
+                diffusion=str(resolved_opts.get("diffusion", "externe")),
             )
             # Re-calculer les counts globaux car _run_aggregations ne retourne pas les counts initiaux (ils sont dans _run_spatial_analyses ou au-dessus)
             res_21["_nb_localisations"] = len(pt_21)
@@ -1660,6 +1666,7 @@ def _run_engine_thematic_pipeline(
                 pt_52, pej_52, pa_52, pve_52,
                 profile, resolved_opts, spatial, ventilation_mode=ventilation_mode,
                 point_ctrl_perimetre=_filter_by_dept(point_ctrl_perimetre, "52") if point_ctrl_perimetre is not None else None,
+                diffusion=str(resolved_opts.get("diffusion", "externe")),
             )
             res_52["_nb_localisations"] = len(pt_52)
             res_52["_nb_pej"] = len(pej_52)

@@ -245,9 +245,12 @@ def test_cache_hmac_valide_et_rejet_corrompu(tmp_path: Path, monkeypatch: pytest
 
 
 def test_aucun_serveur_interne_suivi_par_git() -> None:
-    """Vérifie l'absence de SERVEUR_INTERNE, domaine.interne et qgis_python_path.txt dans l'index Git."""
+    """Vérifie l'absence de noms de serveurs internes et de qgis_python_path.txt dans l'index Git."""
+    srv_token = "SVW021" + "FILESP1"
+    dom_token = "ad" + r"\." + "intra"
+    pattern = f"{srv_token}|{dom_token}"
     res_grep = subprocess.run(
-        ["git", "grep", "-n", "-E", r"SERVEUR_INTERNE|ad\.intra"],
+        ["git", "grep", "-n", "-E", pattern],
         cwd=PROJECT_ROOT,
         capture_output=True,
         text=True,

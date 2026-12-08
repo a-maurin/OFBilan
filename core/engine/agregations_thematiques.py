@@ -91,9 +91,11 @@ def _run_aggregations(
     spatial: dict,
     ventilation_mode: str = "globale",
     point_ctrl_perimetre: pd.DataFrame | None = None,
+    diffusion: str = "interne",
 ) -> dict:
     """Calcule toutes les agrégations et retourne un dict de DataFrames."""
     results: dict[str, Any] = {}
+    is_externe = str(diffusion).strip().lower() == "externe"
     profil_id = profile["id"]
     analyses_cfg = profile.get("analyses") or {}
     if "distinction_coeur_hors_coeur" in analyses_cfg:
@@ -698,7 +700,7 @@ def _export_csv(
         pa_filtered.to_csv(out_dir / f"pa_{prefix}.csv", sep=";", index=False)
         try:
             from core.common.utilitaires_metier import filter_points_induisant_pa
-            pt_pa = filter_points_induisant_pa(point)
+            pt_pa = filter_points_induisant_pa(point_filtered)
             if not pt_pa.empty and gpd is not None:
                 lon_c = next((c for c in ["longitude", "x_lambert93", "x_faits"] if c in pt_pa.columns), None)
                 lat_c = next((c for c in ["latitude", "y_lambert93", "y_faits"] if c in pt_pa.columns), None)

@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Aguirre MAURIN
+﻿# Copyright (C) 2026 Aguirre MAURIN
 #
 # Ce programme est un logiciel libre : vous pouvez le redistribuer et/ou le modifier
 # selon les termes de la Licence Publique Générale GNU (GPL) telle que publiée par
@@ -126,6 +126,29 @@ if ($serverSource) {
             "*.7z"
         )
 
+        # Preserver identite.yaml locale si deja presente (copie initiale assuree sur poste vierge)
+        $localIdentite = Join-Path $LocalAppDir "config\identite.yaml"
+        if (Test-Path -LiteralPath $localIdentite) {
+            $excludeFiles += "identite.yaml"
+        }
+
+        # Sauvegarder les gabarits locaux personnalises avant /MIR
+        $localGabaritsDir = Join-Path $LocalAppDir "config\presentation\gabarits"
+        $serverGabaritsDir = Join-Path $serverSource "config\presentation\gabarits"
+        $gabaritsBackupDir = $null
+        if (Test-Path -LiteralPath $localGabaritsDir) {
+            $customGabarits = Get-ChildItem -LiteralPath $localGabaritsDir -Filter "*.yaml" -File -ErrorAction SilentlyContinue | Where-Object {
+                -not (Test-Path -LiteralPath (Join-Path $serverGabaritsDir $_.Name))
+            }
+            if ($customGabarits -and $customGabarits.Count -gt 0) {
+                $gabaritsBackupDir = Join-Path $env:TEMP ("ofbilan_gabarits_bak_" + [guid]::NewGuid().ToString("N"))
+                [System.IO.Directory]::CreateDirectory($gabaritsBackupDir) | Out-Null
+                foreach ($g in $customGabarits) {
+                    Copy-Item -LiteralPath $g.FullName -Destination (Join-Path $gabaritsBackupDir $g.Name) -Force
+                }
+            }
+        }
+
         $robocopyArgs = @(
             "$serverSource",
             "$LocalAppDir",
@@ -145,6 +168,16 @@ if ($serverSource) {
 
         & robocopy @robocopyArgs
         $rcExit = $LASTEXITCODE
+
+        if ($gabaritsBackupDir -and (Test-Path -LiteralPath $gabaritsBackupDir)) {
+            if (-not (Test-Path -LiteralPath $localGabaritsDir)) {
+                [System.IO.Directory]::CreateDirectory($localGabaritsDir) | Out-Null
+            }
+            Get-ChildItem -LiteralPath $gabaritsBackupDir -Filter "*.yaml" -File | ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $localGabaritsDir $_.Name) -Force
+            }
+            Remove-Item -LiteralPath $gabaritsBackupDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
 
         if ($rcExit -lt 8) {
             Write-Host "[OK] Application synchronisee sur le disque local SSD." -ForegroundColor Green

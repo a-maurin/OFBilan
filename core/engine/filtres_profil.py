@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Set
 
 import pandas as pd
 
@@ -42,6 +42,7 @@ from core.common.utilitaires_metier import (
     contient_natinf,
     count_controles_non_conformes_oscean,
     count_pa_induites_par_controles,
+    est_chasse_point,
     get_departements_pour_perimetre,
     mask_resultat_induit_pa,
     series_str_contains,
@@ -122,6 +123,12 @@ def _filter_point_ctrl(point: pd.DataFrame, profile: dict) -> pd.DataFrame:
                     # Match partiel ("contient") pour être robuste face aux troncatures
                     mask |= col_series.str.lower().str.contains(act.lower(), regex=False)
         return point[mask].copy()
+
+    if ft == "type_usager":
+        targets = filt.get("type_usager_target") or []
+        if targets:
+            return _filter_by_type_usager(point, targets)
+        return point.copy()
 
     # Défaut : filtre par mots-clés
     keywords = filt.get("keywords", [])

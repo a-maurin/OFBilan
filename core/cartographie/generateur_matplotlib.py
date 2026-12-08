@@ -32,6 +32,7 @@ Fonctions principales :
 """
 import logging
 from pathlib import Path
+from typing import Any
 import matplotlib.pyplot as plt
 
 try:
