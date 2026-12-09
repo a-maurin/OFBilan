@@ -50,6 +50,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple, Union
 
+logger = logging.getLogger(__name__)
+
 # Optimisation de lecture pour l'accès réseau distant (évite les scans récursifs SMB)
 os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
 
@@ -78,8 +80,6 @@ from core.common.utilitaires_metier import (
     filtre_periode,
     series_as_python_str,
 )
-
-logger = logging.getLogger(__name__)
 
 def read_vector_attributes(path: Path) -> pd.DataFrame:
     """Lit les attributs d'une couche vecteur (sans géométrie). Fallback OGR si geopandas absent.

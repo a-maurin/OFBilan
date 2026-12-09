@@ -45,6 +45,7 @@ import time
 import datetime
 import queue
 import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -856,9 +857,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if parsed_path == "/api/diagnostic/download":
             try:
                 from core.common.diagnostic_helper import generer_archive_diagnostic
-                from datetime import datetime
                 zip_bytes = generer_archive_diagnostic()
-                now_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+                now_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/zip')
                 self.send_header('Content-Disposition', f'attachment; filename="diagnostic_OFBilan_{now_str}.zip"')
@@ -874,7 +874,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
 
         if parsed_path == "/api/check_update":
-            import urllib.request
             import ssl
             
             current_version = _get_plugin_version(default="0.0.0")

@@ -40,7 +40,21 @@ import os
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
+if TYPE_CHECKING:
+    try:
+        from core.cartographie.config_cartes import (
+            GlobalConfig,
+            LayerSymbologyConfig,
+            ProfileConfig,
+        )
+    except ImportError:
+        from config_cartes import (
+            GlobalConfig,
+            LayerSymbologyConfig,
+            ProfileConfig,
+        )
 
 # Dossier du module cartographie (src/ofbilan/cartographie)
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -373,7 +387,6 @@ def resolve_layers_for_config(
     if not results or not results[0][0]:
         if lcfg.layer_name == "coeur_parc" or layer_key == "coeur_parc":
             from core.common.chargeurs_donnees import get_pnf_coeur_shp_path
-            from core.chemins_projet import PROJECT_ROOT
             coeur_path = get_pnf_coeur_shp_path(PROJECT_ROOT)
             if coeur_path.exists():
                 layer = QgsVectorLayer(str(coeur_path), "coeur_parc", "ogr")
