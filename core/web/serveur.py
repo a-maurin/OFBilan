@@ -136,7 +136,7 @@ except Exception:
 
 _PRELOAD_LOGS = []
 
-def _get_plugin_version(default: str = "1.0.7") -> str:
+def _get_plugin_version(default: str = "1.0.8") -> str:
     metadata_path = SRC_DIR / "metadata.txt"
     if metadata_path.exists():
         try:

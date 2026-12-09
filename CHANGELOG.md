@@ -2,7 +2,19 @@
 
 Toutes les modifications notables apportées au projet **OFBilan** depuis la version **v0.9.1** sont documentées ci-dessous.
 
----
+## [1.0.8] - 2026-12-09
+
+### Calculs métier et OFBilan Explorer
+* **Alignement des indicateurs** : fiabilisation des calculs métier et alignement d'OFBilan Explorer avec les opérations distinctes en indicateur principal, les localisations en sous-indicateur et la consolidation OSCEAN, PEJ et PVe.
+
+### Édition PDF et découplage territorial
+* **Fiches PNF sur 1 page A4** : verrouillage de la mise en page des fiches PNF sur une page A4 stricte et découplage territorial (`21`, `52`, `PNF`).
+
+### Sécurité, mode hors-ligne et conformité
+* **Autonomie hors-ligne et licences** : renforcement de la sécurité, fonctionnement 100 % hors-ligne (`js-yaml` embarqué en local), externalisation des chemins internes et mise en conformité GNU GPL v3.0 et licences tierces.
+
+### Infrastructure, relais QGIS et intégration continue
+* **Miroir SSD, QGIS et CI** : fiabilisation du miroir SSD (`OFBILAN_REMOTE_ROOT`), du relais QGIS et de la chaîne d'intégration continue GitHub Actions (Ruff et pytest).
 
 ## [v1.0.7] - 2026-08-08 : Bilan PNF v2, Pochoirs départementaux & Explorer dynamique
 
