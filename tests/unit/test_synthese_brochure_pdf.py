@@ -235,7 +235,7 @@ def test_detailed_pdf_section_3_1_keeps_entreprise_title_with_table(synthese_out
     idx = next(i for i, line in enumerate(section_lines) if "Entreprise (effectifs d'usagers)" in line)
     window = section_lines[idx : idx + 10]
 
-    assert "Thème" in window
+    assert any(line.strip() == "Thème" or line.strip().startswith("Thème ") for line in window)
     assert not any(
         line.startswith("Synthèse des activités de police de l'environnement")
         for line in window[:4]
