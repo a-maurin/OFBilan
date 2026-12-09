@@ -46,6 +46,10 @@ def test_ensure_maps_warns_unresolved_without_qgis(monkeypatch, caplog, tmp_path
     monkeypatch.setattr(carte_helper, "get_cartes_dir", lambda: cartes)
     monkeypatch.setattr(carte_helper, "qgis_available", lambda: False)
     monkeypatch.setattr(carte_helper, "find_map", lambda _pid: None)
+    monkeypatch.setattr(
+        "core.cartographie.qgis_runtime.run_cartography_export_subprocess",
+        lambda *a, **k: False,
+    )
 
     with caplog.at_level(logging.WARNING):
         out = carte_helper.ensure_maps_for_profiles(

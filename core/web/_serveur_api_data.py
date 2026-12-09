@@ -408,9 +408,11 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
                 df_pts, df_pej, df_pa, df_pve, project_root, log
             )
             
-            # Filtre additionnel sur le département pour le PNF
+            # Filtre additionnel sur le département pour le PNF (piloté par YAML)
+            from core.common.utilitaires_metier import get_pnf_departements
+            pnf_depts = set(get_pnf_departements(profile_cfg))
             pnf_dept = params.get("pnf_dept", "")
-            if pnf_dept in ("21", "52"):
+            if pnf_dept and pnf_dept in pnf_depts:
                 def _filter_by_dept(df):
                     if df.empty:
                         return df
@@ -527,7 +529,9 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
         domains_counts = {}
         themes_counts = {}
 
-        if echelle == "region" or (echelle == "pnf" and pnf_dept not in ("21", "52")):
+        from core.common.utilitaires_metier import get_pnf_departements
+        pnf_depts_set = set(get_pnf_departements(profile_cfg))
+        if echelle == "region" or (echelle == "pnf" and pnf_dept not in pnf_depts_set):
             dom_records = []
             for df_tmp, col_dom in [(df_pts, "domaine"), (df_pej, "DOMAINE"), (df_pa, "DOMAINE")]:
                 if not df_tmp.empty and col_dom in df_tmp.columns:
@@ -903,6 +907,8 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
                     com_pve = str(r.get(col_com_pve, "")).strip() if col_com_pve and pd.notna(r.get(col_com_pve)) else ""
                     if com_pve in ("N/A", "nan", "None", "<NA>"): com_pve = ""
 
+                    pve_is_cent = bool(r.get("pve_position_centroide", False))
+                    pve_prec = str(r.get("precision_loc", "Centroïde communal (sans GPS)" if pve_is_cent else "GPS Fait (Exacte)"))
                     procedures.append({
                         "type": "PVe",
                         "dc_id": str(r.get("DC_ID", "")).strip() if pd.notna(r.get("DC_ID")) else "",
@@ -915,7 +921,8 @@ def handle_api_data(self: Any, project_root: Path, srv: Any) -> None:
                         "nom_commun": com_pve,
                         "code_dept": code_dept_pve,
                         "code_insee": insee_pve,
-                        "precision_loc": str(r.get("precision_loc", "GPS Fait (Exacte)")),
+                        "precision_loc": pve_prec,
+                        "pve_position_centroide": pve_is_cent,
                         "x": x_val,
                         "y": y_val
                     })

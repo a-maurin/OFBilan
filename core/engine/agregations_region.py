@@ -64,6 +64,22 @@ def _load_natinf_to_theme_map() -> dict[str, str]:
     return mapping
 
 
+def _is_pnf_context(echelle: str, profil_id: str) -> tuple[bool, list[str]]:
+    """Détermine depuis le YAML profil si le contexte est de type PNF et ses départements."""
+    from core.common.utilitaires_metier import get_pnf_departements
+    from core.chemins_projet import PROJECT_ROOT
+    from core.engine.orchestrateur_profils import load_profile_config
+
+    pid = str(profil_id or "").strip().lower()
+    prof_cfg = load_profile_config(PROJECT_ROOT, pid) if pid else {}
+    is_pnf = (
+        str(echelle or "").strip().lower() == "pnf"
+        or str((prof_cfg or {}).get("restrict_geo") or "").strip().lower() == "pnf"
+        or pid in ("pnf_v2", "pnf")
+    )
+    return is_pnf, (get_pnf_departements(prof_cfg) if is_pnf else [])
+
+
 def analyse_region_par_departement(
     point: pd.DataFrame,
     pa: pd.DataFrame,
@@ -75,11 +91,12 @@ def analyse_region_par_departement(
     pej_global: pd.DataFrame | None = None,
     profil_id: str = "global",
 ) -> None:
-    if str(echelle).strip().lower() not in ("region", "bmi") and str(profil_id).strip().lower() not in ("pnf_v2", "pnf"):
+    is_pnf_profile, pnf_depts = _is_pnf_context(echelle, profil_id)
+    if str(echelle).strip().lower() not in ("region", "bmi", "pnf") and not is_pnf_profile:
         return
-        
-    if str(profil_id).strip().lower() in ("pnf_v2", "pnf"):
-        dept_codes = ["21", "52"]
+
+    if is_pnf_profile:
+        dept_codes = pnf_depts
     else:
         dept_codes = get_departements_pour_perimetre(echelle, code)
         if not dept_codes or "FR" in dept_codes:
@@ -244,7 +261,7 @@ def analyse_region_par_departement(
             
     df_pivot.to_csv(out_dir / "region_detail_par_dept.csv", sep=";", index=False)
 
-    if str(profil_id).strip().lower() in ("pnf_v2", "pnf"):
+    if is_pnf_profile:
         generer_csv_pnf_coeur_vs_aoa(point, pej, pve, out_dir, echelle=echelle, code=code)
 
     if pej_global is not None and not pej_global.empty:
@@ -307,7 +324,7 @@ def calculer_enrichissements_regionaux(
 
         # 2. MAILLAGE TERRITORIAL DES COMMUNES PAR DÉPARTEMENT
         tot_communes_ref_by_dept: dict[str, int] = {}
-        is_pnf_profile = str(profil_id).strip().lower() in ("pnf", "pnf_v2")
+        is_pnf_profile, _ = _is_pnf_context("", profil_id)
         if is_pnf_profile:
             try:
                 from core.common.chargeurs_donnees import load_pnf_codes
@@ -581,14 +598,15 @@ def generer_csv_pnf_coeur_vs_aoa(
     pve: pd.DataFrame,
     out_dir: Path,
     echelle: str = "pnf",
-    code: str = "21_52",
+    code: str | None = None,
 ) -> None:
     """
     Génère le fichier CSV `pnf_coeur_vs_aoa.csv` ventilé par territoire
-    ('Cœur de parc', 'AOA (Hors cœur)', 'Non géolocalisé (AOA)') et par département (21, 52).
+    ('Cœur de parc', 'AOA (Hors cœur)', 'Non géolocalisé (AOA)') et par département PNF.
     """
     try:
         from core.common.chargeurs_donnees import load_pnf_coeur_gdf
+        from core.common.utilitaires_metier import get_pnf_departements
         from core.chemins_projet import PROJECT_ROOT
         try:
             import geopandas as gpd
@@ -599,7 +617,10 @@ def generer_csv_pnf_coeur_vs_aoa(
         if gdf_coeur is not None and not gdf_coeur.empty and gdf_coeur.crs is None:
             gdf_coeur = gdf_coeur.set_crs("EPSG:2154")
 
-        dept_codes = ["21", "52"]
+        dept_codes = (
+            [c.strip() for c in str(code).replace(",", "_").split("_") if c.strip() and c.strip().upper() != "PNF"]
+            if code else []
+        ) or get_pnf_departements()
         records = []
         gdf_pts = None
 
@@ -688,14 +709,20 @@ def generer_csv_pnf_coeur_vs_aoa(
 
                         valid_geo = df_geo["_lon"].notna() & df_geo["_lat"].notna() & (df_geo["_lon"] != 0)
                         if valid_geo.any():
-                            crs_pj = "EPSG:2154" if float(df_geo.loc[valid_geo, "_lon"].abs().max()) > 1000 else "EPSG:4326"
+                            xs = pd.to_numeric(df_geo.loc[valid_geo, "_lon"], errors="coerce").to_numpy(dtype=float)
+                            ys = pd.to_numeric(df_geo.loc[valid_geo, "_lat"], errors="coerce").to_numpy(dtype=float)
+                            crs_pj = "EPSG:2154" if float(np.abs(xs).max()) > 1000 else "EPSG:4326"
+                            if crs_pj != "EPSG:2154":
+                                from pyproj import Transformer
+                                _tr = Transformer.from_crs(crs_pj, "EPSG:2154", always_xy=True)
+                                pts_2154 = [_tr.transform(float(x), float(y)) for x, y in zip(xs, ys)]
+                                xs = [p[0] for p in pts_2154]
+                                ys = [p[1] for p in pts_2154]
                             gdf_pj = gpd.GeoDataFrame(
                                 df_geo[valid_geo],
-                                geometry=gpd.points_from_xy(df_geo.loc[valid_geo, "_lon"], df_geo.loc[valid_geo, "_lat"]),
-                                crs=crs_pj,
+                                geometry=gpd.points_from_xy(xs, ys),
+                                crs="EPSG:2154",
                             )
-                            if gdf_pj.crs.to_epsg() != 2154:
-                                gdf_pj = gdf_pj.to_crs("EPSG:2154")
                             sj = gpd.sjoin(gdf_pj, gdf_coeur, predicate="within", how="left")
                             sj = sj[~sj.index.duplicated(keep="first")]
                             is_in = sj["index_right"].notna()
@@ -769,11 +796,18 @@ def generer_csv_pnf_coeur_vs_aoa(
 
                         valid_pv = pv["_lon"].notna() & pv["_lat"].notna() & (pv["_lon"] != 0)
                         if valid_pv.any():
+                            from pyproj import Transformer
+                            xs_pv = pd.to_numeric(pv.loc[valid_pv, "_lon"], errors="coerce").to_numpy(dtype=float)
+                            ys_pv = pd.to_numeric(pv.loc[valid_pv, "_lat"], errors="coerce").to_numpy(dtype=float)
+                            _tr_pv = Transformer.from_crs("EPSG:4326", "EPSG:2154", always_xy=True)
+                            pts_pv = [_tr_pv.transform(float(x), float(y)) for x, y in zip(xs_pv, ys_pv)]
+                            xs_2154 = [p[0] for p in pts_pv]
+                            ys_2154 = [p[1] for p in pts_pv]
                             gdf_pv = gpd.GeoDataFrame(
                                 pv[valid_pv],
-                                geometry=gpd.points_from_xy(pv.loc[valid_pv, "_lon"], pv.loc[valid_pv, "_lat"]),
-                                crs="EPSG:4326",
-                            ).to_crs("EPSG:2154")
+                                geometry=gpd.points_from_xy(xs_2154, ys_2154),
+                                crs="EPSG:2154",
+                            )
                             sj = gpd.sjoin(gdf_pv, gdf_coeur, predicate="within", how="left")
                             sj = sj[~sj.index.duplicated(keep="first")]
                             is_in = sj["index_right"].notna()

@@ -1727,10 +1727,40 @@ document.addEventListener('DOMContentLoaded', () => {
         };
     }
 
-    L.tileLayer('https://data.geopf.fr/wmts?REQUEST=GetTile&SERVICE=WMTS&VERSION=1.0.0&STYLE=normal&TILEMATRIXSET=PM&FORMAT=image/png&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}', {
+    const ignLayer = L.tileLayer('https://data.geopf.fr/wmts?REQUEST=GetTile&SERVICE=WMTS&VERSION=1.0.0&STYLE=normal&TILEMATRIXSET=PM&FORMAT=image/png&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}', {
         maxZoom: 19,
         attribution: '&copy; <a href="https://www.ign.fr/">IGN</a>'
-    }).addTo(map);
+    });
+    let ignFallbackTriggered = false;
+    function activateOfflineContoursFallback(reasonText) {
+        if (ignFallbackTriggered) return;
+        ignFallbackTriggered = true;
+        try {
+            if (map.hasLayer(ignLayer)) {
+                map.removeLayer(ignLayer);
+            }
+        } catch (e) {}
+        const mapEl = map.getContainer();
+        if (mapEl) {
+            mapEl.style.background = '#f8fafc';
+            let badge = document.getElementById('ign-offline-badge');
+            if (!badge) {
+                badge = document.createElement('div');
+                badge.id = 'ign-offline-badge';
+                badge.style.cssText = 'position:absolute;bottom:8px;left:8px;z-index:800;background:rgba(255,255,255,0.92);border:1px solid #cbd5e1;border-radius:4px;padding:3px 8px;font-size:10px;color:#475569;pointer-events:none;';
+                mapEl.appendChild(badge);
+            }
+            badge.textContent = reasonText || 'Mode hors-ligne : contours vectoriels locaux';
+        }
+    }
+    ignLayer.on('tileerror', function () {
+        activateOfflineContoursFallback('Fond IGN indisponible — contours vectoriels locaux actifs');
+    });
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        activateOfflineContoursFallback('Poste hors-ligne — contours vectoriels locaux actifs');
+    } else {
+        ignLayer.addTo(map);
+    }
 
     // Helper to calculate dynamic heatmap Max based on current viewport visible points
     const HEATMAP_GRADIENT = {
@@ -3375,7 +3405,8 @@ document.addEventListener('DOMContentLoaded', () => {
                                 pane: 'entityMarkersPane',
                                 renderer: entityRenderer
                             });
-                            const precColor = p.precision_loc && p.precision_loc.includes('Approximatif') ? '#D97706' : '#2563EB';
+                            const isApproxLoc = Boolean(p.pve_position_centroide) || (p.precision_loc && (p.precision_loc.includes('Approximatif') || p.precision_loc.includes('Centroïde')));
+                            const precColor = isApproxLoc ? '#D97706' : '#2563EB';
                             const popup = `
                             <strong>${escapeHtml(p.type)}</strong><br>
                             N° Oscean : ${escapeHtml(p.dc_id || 'N/A')}<br>
@@ -3395,6 +3426,24 @@ document.addEventListener('DOMContentLoaded', () => {
                     pejByKey.forEach((markers, tKey) => getOrCreateCluster(tKey, pejParent, pejByTerritory, getDynamicClusterOpts('#3B82F6', false, 'cluster-pej')).addLayers(markers));
                     paByKey.forEach((markers, tKey) => getOrCreateCluster(tKey, paParent, paByTerritory, getDynamicClusterOpts('#8B5CF6', false, 'cluster-pa')).addLayers(markers));
                     pveByKey.forEach((markers, tKey) => getOrCreateCluster(tKey, pveParent, pveByTerritory, getDynamicClusterOpts('#F97316', false, 'cluster-pve')).addLayers(markers));
+                }
+
+                const pveCentroidCount = (resN.procedures || []).filter(p => (p.type || '').toUpperCase().includes('PVE') && (p.pve_position_centroide === true || (p.precision_loc && p.precision_loc.includes('Centroïde')))).length;
+                const mapContainerEl = document.getElementById('map');
+                if (mapContainerEl && mapContainerEl.parentElement) {
+                    let pveNoteEl = document.getElementById('map-pve-centroid-note');
+                    if (pveCentroidCount > 0) {
+                        if (!pveNoteEl) {
+                            pveNoteEl = document.createElement('div');
+                            pveNoteEl.id = 'map-pve-centroid-note';
+                            pveNoteEl.style.cssText = 'margin-top:4px;padding:4px 10px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:6px;font-size:11px;';
+                            mapContainerEl.parentElement.appendChild(pveNoteEl);
+                        }
+                        pveNoteEl.textContent = `Information légende : ${pveCentroidCount} PVe sans coordonnées GPS positionné(s) au centroïde communal.`;
+                        pveNoteEl.classList.remove('hidden');
+                    } else if (pveNoteEl) {
+                        pveNoteEl.classList.add('hidden');
+                    }
                 }
 
                 // --- Gestion du bandeau discret des PEJ non localisées & Modale Explicative ---

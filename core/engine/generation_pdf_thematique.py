@@ -162,11 +162,14 @@ def _generate_pdf(
         PROJECT_ROOT, scope="thematique", profile_id=profil_id
     )
     from core.engine.pdf_utils import get_region_name_for_footer
+    from core.common.pdf_report_builder import resolve_service_footer_line2
     footer_text = get_region_name_for_footer(cfg.echelle, cfg.code)
+    footer_line2 = resolve_service_footer_line2(cfg.echelle, cfg.code)
     
     builder = PDFReportBuilder(
         pdf_path=pdf_path,
         footer_line1=footer_text,
+        footer_line2=footer_line2,
         header_title=f"Bilan thématique – {display_label}",
         title=f"Bilan thématique – {display_label}",
         author="Office français de la biodiversité",

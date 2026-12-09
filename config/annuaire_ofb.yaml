@@ -52,6 +52,8 @@ departements:
     ville: "Lons-le-Saunier"
     email: "sd39@ofb.gouv.fr"
     telephone: "03 84 86 81 79"
+  "52":
+    nom: "Service départemental de la Haute-Marne"
   "70":
     nom: "Service départemental de la Haute-Saône"
     adresse: "4, rue des marronniers"

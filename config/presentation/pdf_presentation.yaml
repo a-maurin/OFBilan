@@ -126,6 +126,10 @@ defaults:
       footer_backdrop_enabled: true
       footer_page_number_bold: true
 
+    footer:
+      software_mention: "Généré avec OFBilan - Logiciel libre (GNU GPLv3). Auteur : Aguirre MAURIN"
+      dynamic_service: true
+
     typography:
       subsections_italic: true
       
@@ -387,6 +391,8 @@ defaults:
         note_fontsize: 5.5
         mini_map_cbar_fontsize: 6.5
         mini_map_fallback_fontsize: 8.0
+      fiches_departementales:
+        une_page_stricte: false
   cartographie:
     max_image_pixels: 25000000
 
@@ -494,12 +500,15 @@ profiles:
     brochure:
       use_categories_chasse: true
 
-  # Exemple: profil thématique PNF
+  # Profil PNF : fiches départementales verrouillées sur 1 page A4 stricte
   pnf:
-    scope: thematique
     blocks:
       sec5:
         show_map: true
+    sections_enrichies:
+      synthese_regionale:
+        fiches_departementales:
+          une_page_stricte: true
 
   pnf_v2:
     scope: global
@@ -511,6 +520,10 @@ profiles:
     blocks:
       sec5:
         show_map: true
+    sections_enrichies:
+      synthese_regionale:
+        fiches_departementales:
+          une_page_stricte: true
 
   # Exemple: profil avec PDF plus compact
   compact:

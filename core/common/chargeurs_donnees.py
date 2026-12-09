@@ -444,33 +444,31 @@ def load_point_ctrl(
         if not candidate.is_file():
             raise FileNotFoundError(f"Le fichier {candidate} n'est pas un fichier valide.")
 
-    # Sélectionner, pour chaque année, le fichier au suffixe de date le plus récent.
-    per_year: dict[str, tuple[str, Path]] = {}
+    # Sélectionner, pour chaque année, le fichier consolidé annuel en priorité,
+    # sinon l'export daté au suffixe YYYYMMDD le plus récent.
+    per_year: dict[str, tuple[tuple[int, str], Path]] = {}
     for p in candidates:
-        # Extraire une date au format YYYYMMDD à partir du nom de fichier, même si
-        # elle est écrite sous la forme YYYY_MM_DD ou similaire. On concatène
-        # tous les chiffres présents et on prend les 8 premiers si possible.
-        digits = "".join(ch for ch in p.stem if ch.isdigit())
-        if len(digits) >= 8:
-            date_str = digits[:8]
-            year = date_str[:4]
-        elif len(digits) >= 4:
-            # Fallback : le nom de fichier ne contient pas de date YYYYMMDD
-            # complète (ex. point_ctrl_2024_wgs84 → "202484", 6 chiffres).
-            # On tente d'extraire l'année depuis le nom du dossier parent
-            # (points_de_ctrl_OSCEAN_YYYY) puis, à défaut, depuis les 4
-            # premiers chiffres du nom de fichier.
-            parent_digits = re.findall(r"\d{4}", p.parent.name)
-            if parent_digits:
+        stem = p.stem
+        m_ymd = re.search(r"(?<!\d)(20\d{2})[_-]?(0[1-9]|1[0-2])[_-]?(0[1-9]|[12]\d|3[01])(?!\d)", stem)
+        if m_ymd:
+            year = m_ymd.group(1)
+            date_str = f"{year}{m_ymd.group(2)}{m_ymd.group(3)}"
+            priority_key = (0, date_str)
+        else:
+            m_year = re.search(r"(?<!\d)(20\d{2})(?!\d)", stem)
+            if not m_year:
+                parent_digits = re.findall(r"\b(20\d{2})\b", p.parent.name)
+                if not parent_digits:
+                    continue
                 year = parent_digits[-1]
             else:
-                year = digits[:4]
-            date_str = f"{year}0101"
-        else:
-            continue
+                year = m_year.group(1)
+            # Export annuel consolidé (sans date partielle YYYYMMDD) : prime sur un extrait partiel
+            priority_key = (1, f"{year}1231")
+
         cur = per_year.get(year)
-        if cur is None or date_str > cur[0]:
-            per_year[year] = (date_str, p)
+        if cur is None or priority_key > cur[0]:
+            per_year[year] = (priority_key, p)
 
     # Restreindre aux années couvrant la période demandée si date_deb/date_fin fournis
     if date_deb is not None and date_fin is not None:
@@ -2080,6 +2078,7 @@ def get_communes_centroids_dicts(root: Optional[Path] = None) -> tuple[dict[str,
 from core.common._chargeurs_pej_pve import (
     load_natinf_ref,
     load_concordance_natinf_snc,
+    enrich_pve_positions_from_commune_centroids,
     enrich_pve_positions_from_pnf_commune_centroids,
     load_pve,
     get_points_infrac_pj_path,

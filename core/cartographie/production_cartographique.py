@@ -56,12 +56,12 @@ BROCHURE_MAP_WIDTH_MM = 200.0
 BROCHURE_MAP_HEIGHT_MM = 103.0
 
 PROJECT_ROOT = SCRIPT_DIR.parents[1]
-OUT_DIR_CARTES = PROJECT_ROOT / "data" / "out" / "generateur_de_cartes"
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from core.chemins_projet import get_qgis_project_path
+from core.chemins_projet import get_qgis_project_path, get_cartes_dir
 
+OUT_DIR_CARTES = get_cartes_dir()
 _DEFAULT_QGIS_PROJECT = get_qgis_project_path()
 
 
@@ -2329,7 +2329,7 @@ def run_export(
         from generateur_matplotlib import exporter_carte_matplotlib
         
         env_out_dir = os.getenv("CARTO_OUTPUT_DIR")
-        out_dir = Path(env_out_dir) if env_out_dir else (Path(CONFIG.output_dir) if CONFIG.output_dir else OUT_DIR_CARTES)
+        out_dir = Path(env_out_dir) if env_out_dir else (Path(CONFIG.output_dir) if CONFIG.output_dir else get_cartes_dir())
         out_dir.mkdir(parents=True, exist_ok=True)
         
         for pid in profile_ids:
@@ -2353,7 +2353,7 @@ def run_export(
     if env_out_dir:
         out_dir = Path(env_out_dir)
     else:
-        out_dir = Path(CONFIG.output_dir) if CONFIG.output_dir else OUT_DIR_CARTES
+        out_dir = Path(CONFIG.output_dir) if CONFIG.output_dir else get_cartes_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
     dpi = CONFIG.output.dpi
     fmt = CONFIG.output.format

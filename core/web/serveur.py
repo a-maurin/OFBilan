@@ -382,6 +382,21 @@ def clean_nan(obj):
         return None
     return obj
 
+def _parse_semver(version_str: str) -> tuple[int, ...]:
+    """Convertit un numéro de version (ex. 'v1.0.10', '1.0.7-rc1') en tuple d'entiers comparables."""
+    import re
+    cleaned = str(version_str or "").strip().lstrip("vV")
+    core_part = re.split(r"[-+]", cleaned, maxsplit=1)[0]
+    nums: list[int] = []
+    for part in core_part.split("."):
+        m = re.match(r"^(\d+)", part.strip())
+        if m:
+            nums.append(int(m.group(1)))
+        else:
+            nums.append(0)
+    return tuple(nums) or (0,)
+
+
 def get_latest_version():
     """Extrait le numéro de version de la release la plus récente dans CHANGELOG.md."""
     changelog_path = Path(__file__).resolve().parents[2] / "CHANGELOG.md"
@@ -872,9 +887,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 
                 response = urllib.request.urlopen(req, timeout=5, context=ctx)
                 data = json.loads(response.read().decode('utf-8'))
-                latest_version = data.get('tag_name', '').lstrip('v')
+                latest_version = data.get('tag_name', '').lstrip('vV')
                 
-                if latest_version and latest_version > current_version:
+                if latest_version and _parse_semver(latest_version) > _parse_semver(current_version):
                     zip_url = data.get('html_url')
                     for asset in data.get('assets', []):
                         if asset.get('name', '').endswith('.zip'):

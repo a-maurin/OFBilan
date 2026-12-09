@@ -152,6 +152,96 @@ def compute_side_by_side_maps_width(
 # CLASSE PRINCIPALE DE GENERATION PDF DE L'OFB
 # ========================================================================================
 
+DEFAULT_SOFTWARE_MENTION = "Généré avec OFBilan - Logiciel libre (GNU GPLv3). Auteur : Aguirre MAURIN"
+DEFAULT_FOOTER_LINE2 = "Office français de la biodiversité – www.ofb.gouv.fr"
+
+
+def resolve_service_footer_line2(
+    echelle: str | None = None,
+    code: str | None = None,
+    *,
+    annuaire_path: Path | None = None,
+    identite_path: Path | None = None,
+) -> str:
+    """Résout dynamiquement la ligne d'adresse/service en pied de page depuis annuaire_ofb.yaml."""
+    import yaml
+
+    base_root = Path(__file__).resolve().parents[2]
+    ann_path = annuaire_path or (base_root / "config" / "annuaire_ofb.yaml")
+    ann_data: dict[str, Any] = {}
+    if ann_path.exists():
+        try:
+            with open(ann_path, "r", encoding="utf-8") as f:
+                ann_data = yaml.safe_load(f) or {}
+        except Exception:
+            ann_data = {}
+
+    echelle_norm = str(echelle or "").strip().lower()
+    code_raw = str(code or "").strip()
+    tokens = [t.strip() for t in code_raw.replace(",", "_").split("_") if t.strip()]
+
+    def _format_entry(entry: dict[str, Any]) -> str:
+        nom = str(entry.get("nom", "")).strip()
+        adresse = str(entry.get("adresse", "")).strip()
+        cp = str(entry.get("code_postal", "")).strip()
+        ville = str(entry.get("ville", "")).strip()
+        parts: list[str] = []
+        if nom:
+            parts.append(nom)
+        if adresse:
+            parts.append(adresse)
+        cp_ville = " ".join(p for p in (cp, ville) if p)
+        if cp_ville:
+            parts.append(cp_ville)
+        elif nom and not adresse:
+            parts.append("OFB")
+        parts.append("www.ofb.gouv.fr")
+        return " – ".join(parts)
+
+    if echelle_norm == "departement" and len(tokens) == 1:
+        dept_key = tokens[0]
+        entry = (ann_data.get("departements") or {}).get(dept_key)
+        if isinstance(entry, dict) and entry.get("nom"):
+            return _format_entry(entry)
+        try:
+            from core.common.utilitaires_metier import get_dept_name
+            d_name = get_dept_name(dept_key)
+            if d_name and d_name != dept_key:
+                return f"Service départemental ({d_name}) – OFB – www.ofb.gouv.fr"
+        except Exception:
+            pass
+        return DEFAULT_FOOTER_LINE2
+
+    if echelle_norm == "region" and len(tokens) == 1:
+        reg_key = tokens[0].lstrip("rR")
+        entry = (ann_data.get("regions") or {}).get(reg_key)
+        if isinstance(entry, dict) and entry.get("nom"):
+            return _format_entry(entry)
+        return DEFAULT_FOOTER_LINE2
+
+    if echelle_norm in ("pnf", "bmi") or len(tokens) > 1:
+        return DEFAULT_FOOTER_LINE2
+
+    if echelle_norm == "national":
+        entry = (ann_data.get("national") or {}).get("FR")
+        if isinstance(entry, dict) and entry.get("nom"):
+            return _format_entry(entry)
+        return DEFAULT_FOOTER_LINE2
+
+    # Repli fail-soft sur identite.yaml si l'échelle n'est pas spécifiée
+    id_path = identite_path or (base_root / "config" / "identite.yaml")
+    if id_path.exists():
+        try:
+            with open(id_path, "r", encoding="utf-8") as f:
+                id_data = yaml.safe_load(f) or {}
+            svc = str((id_data.get("utilisateur") or {}).get("service", "")).strip()
+            if svc:
+                return f"{svc} – www.ofb.gouv.fr"
+        except Exception:
+            pass
+    return DEFAULT_FOOTER_LINE2
+
+
 class PDFReportBuilder:
     """Générateur pas-à-pas du document PDF institutionnel OFB."""
 
@@ -160,7 +250,7 @@ class PDFReportBuilder:
         pdf_path: Path,
         header_title: str,
         footer_line1: str | None = None,
-        footer_line2: str = "Service départemental de la Côte-d'Or – 57, rue de Mulhouse – 21000 Dijon – www.ofb.gouv.fr",
+        footer_line2: str | None = None,
         title: str = "",
         author: str = "OFB",
         *,
@@ -182,7 +272,7 @@ class PDFReportBuilder:
 
         self.header_title = header_title
         self.footer_line1 = footer_line1 or "Office français de la biodiversité"
-        self.footer_line2 = footer_line2
+        self.footer_line2 = footer_line2 if footer_line2 is not None else resolve_service_footer_line2()
 
         self._charte = deepcopy(
             charte_config if charte_config is not None else resolve_charte_config({})
@@ -555,9 +645,15 @@ class PDFReportBuilder:
         canvas.setFillColor(rl_colors.HexColor(COLOR_SECONDARY))
         canvas.drawRightString(self._page_w - MARGIN_RIGHT, y_foot + 17, self.footer_line1)
         canvas.drawRightString(self._page_w - MARGIN_RIGHT, y_foot + 8, self.footer_line2)
-        italic_suffix = "-Oblique" if FONT_FAMILY == "Helvetica" else "-Italic"
-        canvas.setFont(f"{FONT_FAMILY}{italic_suffix}", 6)
-        canvas.drawRightString(self._page_w - MARGIN_RIGHT, y_foot - 1, "Généré avec OFBilan - Logiciel libre (GNU GPLv3). Auteur : Aguirre MAURIN")
+        footer_cfg = self._charte.get("footer", {}) if isinstance(self._charte, dict) else {}
+        software_mention = footer_cfg.get("software_mention", DEFAULT_SOFTWARE_MENTION)
+        if software_mention is None:
+            software_mention = DEFAULT_SOFTWARE_MENTION
+        software_mention_str = str(software_mention).strip()
+        if software_mention_str:
+            italic_suffix = "-Oblique" if FONT_FAMILY == "Helvetica" else "-Italic"
+            canvas.setFont(f"{FONT_FAMILY}{italic_suffix}", 6)
+            canvas.drawRightString(self._page_w - MARGIN_RIGHT, y_foot - 1, software_mention_str)
         canvas.restoreState()
 
     # ========================================================================================

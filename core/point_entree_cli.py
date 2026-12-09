@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -168,7 +169,8 @@ def main() -> int:
     )
     parser.add_argument("--date-deb", type=str, default=None, help="Date début (YYYY-MM-DD).")
     parser.add_argument("--date-fin", type=str, default=None, help="Date fin (YYYY-MM-DD).")
-    parser.add_argument("--echelle", type=str.lower, choices=["departement", "region", "bmi", "national"], default=None, help="Échelle spatiale (departement, region, bmi, national).")
+    parser.add_argument("--echelle", type=str.lower, choices=["departement", "region", "bmi", "national", "pnf"], default=None, help="Échelle spatiale (departement, region, bmi, national, pnf).")
+    parser.add_argument("--out-dir", type=str, default=None, help="Répertoire de sortie cible pour les livrables (PDF, CSV, sous-dossiers).")
     
     code_help = "Code géographique (ex. 21, 27)."
     if bmi_codes:
@@ -381,9 +383,21 @@ def main() -> int:
             return 1
 
     from core.engine.catalogue_profils import resolve_profile_ids
+    from core.engine.orchestrateur_profils import load_profile_config
+    from core.common.bilan_config import get_default_territoire
+    from core.common.utilitaires_metier import get_pnf_departements
+
     profils_resolus = resolve_profile_ids(profils_raw)
 
-    is_fixed_geo = any(p in ("pnf", "pnf_v2") for p in profils_resolus)
+    fixed_geo_profile: dict | None = None
+    for pid in profils_resolus:
+        cfg_p = load_profile_config(PROJECT_ROOT, pid)
+        if isinstance(cfg_p, dict) and str(cfg_p.get("restrict_geo") or "").strip().lower() == "pnf":
+            fixed_geo_profile = cfg_p
+            break
+    is_fixed_geo = fixed_geo_profile is not None
+
+    def_echelle, def_code = get_default_territoire(PROJECT_ROOT)
 
     date_deb = args.date_deb
     date_fin = args.date_fin
@@ -395,11 +409,12 @@ def main() -> int:
                 "--dept-code ignoré : utiliser --echelle departement --code %s", args.dept_code
             )
     elif is_fixed_geo:
-        echelle = args.echelle or "national"
-        code = args.code or "PNF"
+        assert fixed_geo_profile is not None
+        echelle = args.echelle or str(fixed_geo_profile.get("echelle_defaut") or fixed_geo_profile.get("restrict_geo") or "pnf")
+        code = args.code or "_".join(get_pnf_departements(fixed_geo_profile))
     else:
-        echelle = args.echelle or "departement"
-        code = args.code or "21"
+        echelle = args.echelle or def_echelle
+        code = args.code or def_code
 
     if (not date_deb or not date_fin or (not args.echelle and not is_fixed_geo) or (not args.code and not args.dept_code and not is_fixed_geo)):
         try:
@@ -420,13 +435,13 @@ def main() -> int:
     if is_fixed_geo:
         raw_tokens = [c.strip() for c in code.replace(",", " ").split() if c.strip()]
         if not raw_tokens or raw_tokens == ["PNF"]:
-            codes_list = ["21_52"]
+            codes_list = ["_".join(get_pnf_departements(fixed_geo_profile))]
         else:
             codes_list = ["_".join(raw_tokens)]
     else:
         codes_list = [c.strip() for c in code.replace(",", " ").split() if c.strip()]
         if not codes_list:
-            codes_list = ["21"]
+            codes_list = [def_code]
 
 
     if date_fin and len(date_fin.strip()) == 10:
@@ -436,6 +451,11 @@ def main() -> int:
     from core.common.prompt_periode import ask_choice_list, _is_interactive
 
     cli_options: dict = {}
+
+    if getattr(args, "out_dir", None):
+        out_dir_resolved = str(Path(args.out_dir).expanduser().resolve())
+        os.environ["OFBILAN_EXPORT_DIR"] = out_dir_resolved
+        cli_options["out_dir"] = out_dir_resolved
     
     preset = args.preset
     if not preset and _is_interactive():

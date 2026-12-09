@@ -29,6 +29,8 @@ Rôles :
 """
 from __future__ import annotations
 
+import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -41,11 +43,16 @@ if str(SRC) not in sys.path:
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-from unittest.mock import MagicMock
-sys.modules['qgis'] = MagicMock()
-sys.modules['qgis.PyQt'] = MagicMock()
-sys.modules['qgis.PyQt.QtWidgets'] = MagicMock()
-sys.modules['qgis.PyQt.QtCore'] = MagicMock()
-sys.modules['qgis.core'] = MagicMock()
-sys.modules['qgis.gui'] = MagicMock()
-sys.modules['qgis.utils'] = MagicMock()
+_use_real_qgis = (
+    os.environ.get("OFBILAN_USE_REAL_QGIS") == "1"
+    and importlib.util.find_spec("qgis") is not None
+)
+if not _use_real_qgis:
+    from unittest.mock import MagicMock
+    sys.modules['qgis'] = MagicMock()
+    sys.modules['qgis.PyQt'] = MagicMock()
+    sys.modules['qgis.PyQt.QtWidgets'] = MagicMock()
+    sys.modules['qgis.PyQt.QtCore'] = MagicMock()
+    sys.modules['qgis.core'] = MagicMock()
+    sys.modules['qgis.gui'] = MagicMock()
+    sys.modules['qgis.utils'] = MagicMock()

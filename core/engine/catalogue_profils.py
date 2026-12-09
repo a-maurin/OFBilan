@@ -36,7 +36,7 @@ import logging
 from core.common.chargeurs_donnees import load_ref_themes_ctrl
 from core.chemins_projet import PROJECT_ROOT
 
-_HIDDEN_PROFILES: frozenset[str] = frozenset({"pnf_foret", "_defaults", "types_usager", "synthese_activite_PA_PJ"})
+_HIDDEN_PROFILES: frozenset[str] = frozenset({"pnf_foret", "_defaults", "schema_ui", "types_usager", "synthese_activite_PA_PJ"})
 
 
 def list_profiles() -> list[str]:

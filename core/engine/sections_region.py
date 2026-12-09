@@ -43,7 +43,8 @@ from reportlab.lib.styles import ParagraphStyle
 from core.common.pdf_utils import ofb_table
 from core.engine.pdf_context import PdfContext
 from core.common.utilitaires_metier import get_dept_name, format_type_usager_display
-from core.common.pdf_report_builder import PDFReportBuilder
+from core.common.pdf_report_builder import PDFReportBuilder, resolve_service_footer_line2
+from core.common.pdf_presentation_config import resolve_charte_config
 from core.common.rendus_graphiques import chart_interdept_stacked_bar, chart_pie, chart_pie_legend_right
 
 logger = logging.getLogger(__name__)
@@ -219,7 +220,7 @@ def _generate_dept_vignette(
         from core.common.chargeurs_donnees import load_pnf_aoa_gdf, load_pnf_coeur_gdf
         from core.chemins_projet import PROJECT_ROOT
         
-        is_pnf = str(profile_id).strip().lower() in ("pnf_v2", "pnf") or "pnf" in str(out_dir.name).lower() or str(dept_code).strip() in ("21", "52") and "pnf" in str(out_dir).lower()
+        is_pnf = "pnf" in str(profile_id).strip().lower() or (out_dir and "pnf" in str(out_dir).lower())
         if is_pnf:
             gdf_aoa = load_pnf_aoa_gdf(PROJECT_ROOT)
             gdf_coeur = load_pnf_coeur_gdf(PROJECT_ROOT)
@@ -372,7 +373,7 @@ def _generate_region_choropleth(
         
         is_pnf = (
             "pnf" in str(profile_id).strip().lower()
-            or (out_dir and ("pnf" in str(out_dir.name).lower() or "21_52" in str(out_dir.name).lower()))
+            or (out_dir and "pnf" in str(out_dir.name).lower())
             or "pnf" in str(dept_code).lower()
         )
         if is_pnf:
@@ -581,10 +582,18 @@ def render_sec_region_dashboard(ctx: Any) -> None:
     ctx.builder.add_section("sec_region_dashboard", title)
 
     # 1. Pavés KPI Cards Régionaux / PNF Grand Angle
-    prof_id = str(getattr(ctx, "profile_id", "")) or str((ctx.profile or {}).get("id", ""))
+    prof_cfg = getattr(ctx, "profile", None) or {}
+    prof_id = str(getattr(ctx, "profile_id", "")) or str(prof_cfg.get("id", ""))
     out_dir_str = str(getattr(ctx, "out_dir", "")).lower()
     dept_code_str = str(getattr(ctx, "dept_code", "")).lower()
-    is_pnf = "pnf" in prof_id.lower() or "pnf" in out_dir_str or "pnf" in dept_code_str or "21, 52" in dept_code_str or "21_52" in out_dir_str
+    echelle_str = str(getattr(ctx, "echelle", "")).lower()
+    is_pnf = (
+        str(prof_cfg.get("restrict_geo") or "").strip().lower() == "pnf"
+        or echelle_str == "pnf"
+        or "pnf" in prof_id.lower()
+        or "pnf" in out_dir_str
+        or "pnf" in dept_code_str
+    )
     
     kf: list[tuple[str, str]] = []
     csv_coeur_path = ctx.out_dir / "pnf_coeur_vs_aoa.csv"
@@ -1410,17 +1419,31 @@ def render_sec_region_fiches(ctx: PdfContext) -> None:
 
 
 
-        # 2. Export du PDF autonome individuel 2-PAGES (departements/Fiche_Dept_<Code>.pdf)
+        # 2. Export du PDF autonome individuel (departements/Fiche_Dept_<Code>.pdf)
+        pres_cfg = getattr(ctx, "presentation_cfg", None) or {}
+        fiches_synth_cfg = (sec_enr.get("synthese_regionale") or {}).get("fiches_departementales") or {}
+        une_page_stricte = bool(
+            fiches_synth_cfg.get("une_page_stricte", False)
+            or fiches_cfg.get("page_unique_stricte", False)
+            or (pres_cfg.get("fiches_departementales") or {}).get("strict_a4_single_page", False)
+        )
         try:
             dept_pdf_path = dept_dir / f"Fiche_Dept_{dept_str}.pdf"
+            fiche_title = f"Bilan départemental {dept_str} - {dept_name}"
+            fiche_footer_line1 = f"Office français de la biodiversité – {dept_name}"
+            fiche_footer_line2 = resolve_service_footer_line2("departement", dept_str)
+            fiche_charte_cfg = resolve_charte_config(pres_cfg)
             b_dept = PDFReportBuilder(
                 dept_pdf_path,
-                f"Bilan Départemental {dept_str} - {dept_name}",
-                title=f"Bilan Départemental {dept_str} - {dept_name}",
+                fiche_title,
+                footer_line1=fiche_footer_line1,
+                footer_line2=fiche_footer_line2,
+                title=fiche_title,
+                charte_config=fiche_charte_cfg,
                 content_only=True
             )
             b_dept.begin_content_pages()
-            
+
             # --- PAGE 1 DU PDF AUTONOME ---
             b_dept.add_section("sec_dept_solo", f"Département {dept_str} - {dept_name}", level=1)
             if df_dept.empty or (total_ops == 0 and total_locs == 0 and total_pej == 0):
@@ -1430,41 +1453,69 @@ def render_sec_region_fiches(ctx: PdfContext) -> None:
                 )
             else:
                 b_dept.add_key_figures(dept_kfis)
-                b_dept.add_spacer(4)
-                b_dept.story.append(double_visuel_tbl)
-                b_dept.add_spacer(4)
+                b_dept.add_spacer(2 if une_page_stricte else 4)
+                if une_page_stricte:
+                    # Compacter les visuels et espacements pour garantir 1 page A4 stricte
+                    solo_vignette = _create_proportional_rl_image(
+                        vignette_path, vignette_w, "Vignette cartographique", b_dept.styles, max_h=145.0
+                    )
+                    if pie_dict:
+                        solo_pie = _create_proportional_rl_image(
+                            Path(pie_path), pie_w, "Graphique indisponible", b_dept.styles, max_h=145.0
+                        )
+                    else:
+                        solo_pie = Paragraph("<i>Aucune donnée visuelle</i>", b_dept.styles.get("BodyText", b_dept.styles.get("Normal")))
+                    solo_double_tbl = Table(
+                        [[solo_vignette, solo_pie]],
+                        colWidths=[b_dept.avail_w * 0.48, b_dept.avail_w * 0.48],
+                    )
+                    solo_double_tbl.setStyle(TableStyle([
+                        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                        ('ALIGN', (0, 0), (0, 0), 'CENTER'),
+                        ('ALIGN', (1, 0), (1, 0), 'CENTER'),
+                        ('LEFTPADDING', (0, 0), (-1, -1), 0),
+                        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+                        ('TOPPADDING', (0, 0), (-1, -1), 0),
+                        ('BOTTOMPADDING', (0, 0), (-1, -1), 0),
+                    ]))
+                    b_dept.story.append(solo_double_tbl)
+                    b_dept.add_spacer(2)
+                else:
+                    b_dept.story.append(double_visuel_tbl)
+                    b_dept.add_spacer(4)
                 b_dept.add_table(
                     tbl_dept,
-                    caption=f"Synthèse par domaine (Top 5) - {dept_name}",
+                    caption=caption_txt,
                     col_widths=[b_dept.avail_w * 0.40, b_dept.avail_w * 0.20, b_dept.avail_w * 0.20, b_dept.avail_w * 0.20],
                     col_aligns=["LEFT", "CENTER", "CENTER", "CENTER"],
                     keep_together=True
                 )
-                
-                # --- PAGE 2 DU PDF AUTONOME : DÉTAIL MATRICIEL EXHAUSTIF ---
-                b_dept.add_page_break()
-                b_dept.add_section("sec_dept_solo_detail", f"Détail par domaine et thème - {dept_name}", level=2)
-                
-                headers_full = ["Domaine métier", "Thème", "Opérations", "Localisations", "PEJ / PA / PVe"]
-                tbl_full = [headers_full]
-                
-                for _, r_full in df_dept.iterrows():
-                    tbl_full.append([
-                        str(r_full.get("domaine", "")),
-                        str(r_full.get("theme", "")),
-                        str(int(r_full.get("nb_operations", 0))),
-                        str(int(r_full.get("nb_localisations", 0))),
-                        f"{int(r_full.get('nb_pej', 0))} / {int(r_full.get('nb_pa', 0))} / {int(r_full.get('nb_pve', 0))}"
-                    ])
-                
-                b_dept.add_table(
-                    tbl_full,
-                    caption=f"Détail exhaustif des contrôles et procédures - {dept_name}",
-                    col_widths=[b_dept.avail_w * 0.30, b_dept.avail_w * 0.30, b_dept.avail_w * 0.13, b_dept.avail_w * 0.13, b_dept.avail_w * 0.14],
-                    col_aligns=["LEFT", "LEFT", "CENTER", "CENTER", "CENTER"],
-                    keep_together=False
-                )
-                
+
+                if not une_page_stricte:
+                    # --- PAGE 2 DU PDF AUTONOME : DÉTAIL MATRICIEL EXHAUSTIF ---
+                    b_dept.add_page_break()
+                    b_dept.add_section("sec_dept_solo_detail", f"Détail par domaine et thème - {dept_name}", level=2)
+
+                    headers_full = ["Domaine métier", "Thème", "Opérations", "Localisations", "PEJ / PA / PVe"]
+                    tbl_full = [headers_full]
+
+                    for _, r_full in df_dept.iterrows():
+                        tbl_full.append([
+                            str(r_full.get("domaine", "")),
+                            str(r_full.get("theme", "")),
+                            str(int(r_full.get("nb_operations", 0))),
+                            str(int(r_full.get("nb_localisations", 0))),
+                            f"{int(r_full.get('nb_pej', 0))} / {int(r_full.get('nb_pa', 0))} / {int(r_full.get('nb_pve', 0))}"
+                        ])
+
+                    b_dept.add_table(
+                        tbl_full,
+                        caption=f"Détail exhaustif des contrôles et procédures - {dept_name}",
+                        col_widths=[b_dept.avail_w * 0.30, b_dept.avail_w * 0.30, b_dept.avail_w * 0.13, b_dept.avail_w * 0.13, b_dept.avail_w * 0.14],
+                        col_aligns=["LEFT", "LEFT", "CENTER", "CENTER", "CENTER"],
+                        keep_together=False
+                    )
+
             b_dept.build()
         except Exception as e_dept_pdf:
             logger.warning("Repli sur exception (%s:%d) : %s", __name__, 1360, e_dept_pdf)

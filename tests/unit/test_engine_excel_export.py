@@ -46,8 +46,8 @@ def test_export_bilan_excel_region(tmp_path: Path):
     assert excel_file.name == "bilan_test_region.xlsx"
 
     # Vérification des onglets générés avec pandas ExcelFile
-    xls = pd.ExcelFile(excel_file)
-    sheets = xls.sheet_names
+    with pd.ExcelFile(excel_file) as xls:
+        sheets = xls.sheet_names
     assert "Synthese_Regionale" in sheets
     assert "Dept_21" in sheets
     assert "Dept_71" in sheets
@@ -79,7 +79,7 @@ def test_export_bilan_excel_departement(tmp_path: Path):
     assert excel_file.exists()
     assert excel_file.name == "bilan_test_dept21.xlsx"
 
-    xls = pd.ExcelFile(excel_file)
-    sheets = xls.sheet_names
+    with pd.ExcelFile(excel_file) as xls:
+        sheets = xls.sheet_names
     assert "Synthese_Dept_21" in sheets
     assert "Donnees_Brutes" in sheets

@@ -32,7 +32,7 @@ app = QgsApplication([], False)
 app.initQgis()
 
 try:
-    from ofbilan.cartographie.production_cartographique import get_effective_config, resolve_layers_for_config, resolve_profile_layers
+    from core.cartographie.production_cartographique import get_effective_config, resolve_layers_for_config, resolve_profile_layers
     CONFIG = get_effective_config()
     project_path = CONFIG.project_qgis_path
     print(f"Project QGIS path: {project_path}")
@@ -78,8 +78,8 @@ try:
                     print(f"     Geometry type: {layer.geometryType()}")
                     print(f"     Feature count: {layer.featureCount()}")
                     # Apply filter
-                    from ofbilan.cartographie.production_cartographique import apply_date_filter
-                    from ofbilan.cartographie.production_cartographique import _ConfigDeptOverride
+                    from core.cartographie.production_cartographique import apply_date_filter
+                    from core.cartographie.production_cartographique import _ConfigDeptOverride
                     carto_config = _ConfigDeptOverride(CONFIG, dept_code)
                     apply_date_filter(layer, lcfg, prof.date_deb, prof.date_fin, config=carto_config, profile=prof)
                     print(f"     Subset string applied: {layer.subsetString()}")

@@ -27,6 +27,7 @@ out_subdir: bilan_pnf
 # Restreindre l'analyse à toutes les communes du périmètre du parc
 # (aire d'adhésion + cœur), selon le référentiel PNF chargé par load_pnf.
 restrict_geo: pnf
+echelle_defaut: pnf
 
 # Départements couverts par ce profil (utilisé pour le titre des fiches et les agrégations)
 departements: ["21", "52"]

@@ -34,6 +34,7 @@ out_subdir: bilan_pnf_v2
 output_filename: bilan_pnf_v2.pdf
 
 restrict_geo: pnf
+echelle_defaut: pnf
 
 # Départements couverts par ce profil (utilisé pour le titre des fiches et les agrégations)
 departements: ["21", "52"]

@@ -52,7 +52,7 @@ for mod in ['yaml', 'pandas', 'reportlab', 'openpyxl', 'matplotlib']:
         manquants.append(mod)
 if manquants:
     print('  Modules absents :', ', '.join(manquants))
-    print('  Installation suggérée : pip install -r requirements.txt ou sudo apt install python3-yaml python3-pandas python3-reportlab python3-openpyxl python3-matplotlib')
+    print('  Installation suggérée : pip install -e . ou sudo apt install python3-yaml python3-pandas python3-reportlab python3-openpyxl python3-matplotlib')
 " 2>/dev/null || true
 fi
 

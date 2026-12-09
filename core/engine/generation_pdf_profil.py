@@ -483,14 +483,17 @@ def _generate_pdf_content(
     
     from reportlab.lib.pagesizes import A4
     from core.engine.pdf_utils import get_region_name_for_footer
+    from core.common.pdf_report_builder import resolve_service_footer_line2
     pagesize = A4
     
     footer_text = get_region_name_for_footer(echelle, code)
+    footer_line2 = resolve_service_footer_line2(echelle, code)
     
     builder = PDFReportBuilder(
         pdf_path=pdf_path,
         header_title=report_header,
         footer_line1=footer_text,
+        footer_line2=footer_line2,
         title=" — ".join(header_title_lines),
         author="Office français de la biodiversité",
         tables_layout=tables_layout,

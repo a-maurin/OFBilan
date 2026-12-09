@@ -42,6 +42,25 @@ from core.chemins_projet import PROJECT_ROOT, get_out_dir
 # FONCTIONS DE RESOLUTION DES ARGUMENTS DE PERIMETRE
 # ========================================================================================
 
+def get_default_territoire(root: Path | None = None) -> tuple[str, str]:
+    """Lit le territoire par défaut depuis config/identite.yaml (repli fail-soft sur departement / 21)."""
+    base = root or PROJECT_ROOT
+    id_path = base / "config" / "identite.yaml"
+    if id_path.exists():
+        try:
+            import yaml
+            with open(id_path, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f) or {}
+            terr = data.get("territoire_defaut")
+            if isinstance(terr, dict):
+                ech = str(terr.get("echelle") or "").strip().lower() or "departement"
+                cod = str(terr.get("code") or "").strip() or "21"
+                return ech, cod
+        except Exception:
+            pass
+    return "departement", "21"
+
+
 def resolve_perimetre_kwargs(
     *,
     echelle: str | None = None,
@@ -56,7 +75,7 @@ def resolve_perimetre_kwargs(
         return str(echelle).strip(), str(code).strip()
     if dept_code is not None:
         return "departement", str(dept_code).strip()
-    return "departement", "21"
+    return get_default_territoire()
 
 
 # ========================================================================================
@@ -111,17 +130,20 @@ class BilanConfig:
         cls,
         date_deb: str,
         date_fin: str,
-        echelle: str = "departement",
-        code: str = "21",
+        echelle: str | None = None,
+        code: str | None = None,
         root: Optional[Path] = None,
         out_dir: Optional[Path] = None,
     ) -> "BilanConfig":
         """Instancie la configuration à partir de simples chaînes de caractères (ex: '2026-01-01')."""
+        def_ech, def_code = get_default_territoire(root)
+        ech_eff = str(echelle).strip() if echelle is not None else def_ech
+        code_eff = str(code).strip() if code is not None else def_code
         return cls(
             date_deb=pd.to_datetime(date_deb),
             date_fin=pd.to_datetime(date_fin),
-            echelle=str(echelle).strip(),
-            code=str(code).strip(),
+            echelle=ech_eff,
+            code=code_eff,
             root=root or PROJECT_ROOT,
             out_dir=out_dir,
         )

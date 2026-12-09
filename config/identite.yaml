@@ -28,3 +28,8 @@ utilisateur:
   nom: "Aguirre MAURIN"
   service: "OFB — Service départemental de la Côte d'Or"
 
+territoire_defaut:
+  echelle: "departement"
+  code: "21"
+
+

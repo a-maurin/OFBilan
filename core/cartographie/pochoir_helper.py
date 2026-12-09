@@ -93,6 +93,17 @@ def _load_all_departements(shp_path: str) -> gpd.GeoDataFrame:
         raise KeyError(
             f"Colonne {_INSEE_DEP_COL} absente dans {path.name} (colonnes : {list(gdf.columns)})"
         )
+    if "NOM_DEP" in gdf.columns:
+        def _fix_mojibake(val: object) -> object:
+            if not isinstance(val, str):
+                return val
+            if "Ã" in val or "Â" in val:
+                try:
+                    return val.encode("latin1").decode("utf-8")
+                except (UnicodeEncodeError, UnicodeDecodeError):
+                    return val
+            return val
+        gdf["NOM_DEP"] = gdf["NOM_DEP"].map(_fix_mojibake)
     return gdf
 
 

@@ -151,6 +151,8 @@ sections_enrichies:
       note_fontsize: 5.5
       mini_map_cbar_fontsize: 6.5
       mini_map_fallback_fontsize: 8.0
+    fiches_departementales:
+      une_page_stricte: true
   brochure:
     palette:
       texte_principal: '#1F2937'

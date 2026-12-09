@@ -75,12 +75,12 @@ def get_bmi_filters(code: str) -> dict:
     return cfg.get("BMI_CONFIG", {}).get(code, {})
 
 
-def get_departements_pour_perimetre(echelle: str, code: str) -> list[str]:
-    """Retourne la liste des départements rattachés au périmètre choisi (Département, Région, BMI, National)."""
+def get_departements_pour_perimetre(echelle: str, code: str, *, profile: dict | None = None) -> list[str]:
+    """Retourne la liste des départements rattachés au périmètre choisi (Département, Région, BMI, National, PNF)."""
     echelle_norm = str(echelle).strip().lower()
     code_norm = str(code).strip()
     if code_norm.upper() == "PNF" or echelle_norm == "pnf":
-        return ["21", "52"]
+        return get_pnf_departements(profile)
     if echelle_norm == "departement":
         return [c.strip() for c in code_norm.replace(",", " ").replace("_", " ").split() if c.strip()]
     if echelle_norm == "region":
@@ -103,15 +103,27 @@ def get_departements_pour_perimetre(echelle: str, code: str) -> list[str]:
 
 
 
-def get_pnf_departements(profile: dict) -> list[str]:
+def get_pnf_departements(profile: dict | None = None) -> list[str]:
     """Retourne la liste des codes départementaux couverts par un profil à restrict_geo=pnf.
 
-    Lit la clé ``departements`` du profil YAML (ex: ``["21", "52"]``).
+    Lit la clé ``departements`` du profil YAML (ex: ``["21", "52"]``) ou de ``config/profils_bilan/pnf.yaml``.
     Fallback sur ``["21", "52"]`` (PNF historique) si la clé est absente.
     """
     depts = profile.get("departements") if isinstance(profile, dict) else None
     if depts and isinstance(depts, list):
         return [str(d).strip() for d in depts if str(d).strip()]
+    pnf_yaml = _PROJECT_ROOT / "config" / "profils_bilan" / "pnf.yaml"
+    if pnf_yaml.exists():
+        try:
+            with open(pnf_yaml, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f) or {}
+            yaml_depts = data.get("departements")
+            if yaml_depts and isinstance(yaml_depts, list):
+                parsed = [str(d).strip() for d in yaml_depts if str(d).strip()]
+                if parsed:
+                    return parsed
+        except Exception:
+            pass
     return ["21", "52"]
 
 
@@ -148,10 +160,16 @@ def get_region_name(code: str) -> str:
     return str(names.get(code_norm, f"Région {code_norm}"))
 
 
-def get_perimetre_name(echelle: str, code: str) -> str:
+def get_perimetre_name(echelle: str, code: str, *, profile: dict | None = None) -> str:
     """Retourne le nom complet d'un périmètre d'étude."""
     echelle_norm = str(echelle).strip().lower()
     code_norm = str(code).strip()
+    if echelle_norm == "pnf" or code_norm.upper() == "PNF":
+        if isinstance(profile, dict):
+            lbl = str(profile.get("title_label") or profile.get("label") or "").strip()
+            if lbl:
+                return lbl
+        return "Parc national de forêts"
     if echelle_norm == "departement":
         return get_dept_name(code_norm)
     if echelle_norm == "region":
@@ -163,8 +181,11 @@ def get_perimetre_name(echelle: str, code: str) -> str:
     return f"{echelle_norm} {code_norm}"
 
 
-def resolve_carto_dept_code(echelle: str, code: str, *, default: str = "21") -> str:
+def resolve_carto_dept_code(echelle: str, code: str, *, default: str | None = None) -> str:
     """Détermine le code départemental principal pour le chargement des couches cartographiques."""
+    if default is None:
+        from core.common.bilan_config import get_default_territoire
+        _, default = get_default_territoire()
     echelle_norm = str(echelle).strip().lower()
     code_norm = str(code).strip()
     if echelle_norm == "departement":

@@ -27,7 +27,72 @@ import pytest
 from pypdf import PdfReader
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-OUT_DIR = PROJECT_ROOT / "data" / "out" / "bilan_synthese_activite_PA_PJ"
+
+
+@pytest.fixture
+def synthese_out_dir(tmp_path: Path) -> Path:
+    """Crée un dossier de sortie synthèse autonome dans tmp_path (sans dépendre de data/out/)."""
+    (tmp_path / "synthese_resume.csv").write_text(
+        "nb_operations_controle;nb_localisations;nb_pej;nb_pa;nb_pve;nb_pa_induites\n"
+        "100;120;25;10;15;10\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "controles_global_usagers_resume.csv").write_text(
+        "nb_localisations_multi_usagers;nb_operations\n120;100\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "controles_global_resultats.csv").write_text(
+        "resultat;nb;taux\nConforme;80;80.0\nManquement;10;10.0\nInfraction;10;10.0\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "controles_global_resultats_controles.csv").write_text(
+        "resultat;nb;taux\nConforme;80;80.0\nManquement;10;10.0\nInfraction;10;10.0\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "controles_global_par_domaine.csv").write_text(
+        "domaine;nb_localisations;nb_operations\n"
+        "Préservation des milieux aquatiques;70;60\n"
+        "Assurer la protection des espèces;50;40\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "synthese_activite_par_theme.csv").write_text(
+        "theme;nb_total\n"
+        "Inactif-Continuité écologique;3\n"
+        "Inactif-Lutte contre la pollution;2\n"
+        "Police de l'eau;55\n"
+        "Chasse;40\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "synthese_procedures_par_theme.csv").write_text(
+        "theme;nb_pej;nb_pa;nb_pve\n"
+        "Police de l'eau;15;6;8\n"
+        "Chasse;10;4;7\n",
+        encoding="utf-8",
+    )
+    usagers = [
+        ("Particulier (usager de la nature + gestionnaire d'une propriété)", 40),
+        ("Agriculteur et autres acteurs agricoles", 30),
+        ("Collectivité", 20),
+        ("Autre", 10),
+        ("Entreprise", 12),
+        ("Acteurs sylvicoles", 8),
+    ]
+    lines_u = ["type_usager;nb_total"] + [f"{u};{n}" for u, n in usagers]
+    (tmp_path / "synthese_activite_par_type_usager.csv").write_text("\n".join(lines_u) + "\n", encoding="utf-8")
+
+    lines_ut = ["type_usager;theme;nb_total"]
+    for u, n in usagers:
+        lines_ut.append(f"{u};Inactif-Continuité écologique;1")
+        lines_ut.append(f"{u};Inactif-Lutte contre la pollution;1")
+        lines_ut.append(f"{u};Police de l'eau;{max(1, n - 2)}")
+    (tmp_path / "synthese_activite_usager_theme.csv").write_text("\n".join(lines_ut) + "\n", encoding="utf-8")
+
+    lines_res_u = ["type_usager;Conforme;Manquement;Infraction;En attente;total"]
+    for u, n in usagers:
+        c = max(1, n - 2)
+        lines_res_u.append(f"{u};{c};1;1;0;{n}")
+    (tmp_path / "synthese_resultats_usager_effectifs.csv").write_text("\n".join(lines_res_u) + "\n", encoding="utf-8")
+    return tmp_path
 
 
 def _pdf_page_count(path: Path) -> int:
@@ -63,32 +128,31 @@ def _pdf_section_lines(path: Path, start_marker: str, end_marker: str) -> list[s
     return _pdf_section_text(path, start_marker, end_marker).splitlines()
 
 
-@pytest.mark.skipif(not OUT_DIR.is_dir(), reason="Données de sortie synthèse absentes")
 @pytest.mark.parametrize("cartes", [False, True])
-def test_brochure_pdf_has_two_pages(cartes: bool) -> None:
+def test_brochure_pdf_has_two_pages(synthese_out_dir: Path, cartes: bool) -> None:
     from core.engine.generation_pdf_synthese_brochure import generate_synthese_brochure_pdf_report
 
     generate_synthese_brochure_pdf_report(
-        OUT_DIR,
+        synthese_out_dir,
         date_deb="2025-01-01",
         date_fin="2025-12-31",
         dept_code="21",
         diffusion="externe",
         cartes=cartes,
     )
-    pdf_path = OUT_DIR / "synthese_activite_PA_PJ_brochure_ext.pdf"
+    pdf_path = synthese_out_dir / "synthese_activite_PA_PJ_brochure_ext.pdf"
     assert pdf_path.is_file()
     assert _pdf_page_count(pdf_path) == 2, f"attendu 2 pages (cartes={cartes})"
     page_w, page_h = _pdf_media_box_pts(pdf_path)
     assert page_w > page_h, "La brochure doit être en A4 paysage (largeur > hauteur)"
 
 
-@pytest.mark.skipif(not OUT_DIR.is_dir(), reason="Données de sortie synthèse absentes")
-def test_generate_synthese_profile_outputs_detailed_and_brochure_with_same_period() -> None:
+def test_generate_synthese_profile_outputs_detailed_and_brochure_with_same_period(synthese_out_dir: Path) -> None:
     from core.engine.generation_pdf_synthese import generate_synthese_pdf_report
+    from core.engine.generation_pdf_synthese_brochure import generate_synthese_brochure_pdf_report
 
     generate_synthese_pdf_report(
-        OUT_DIR,
+        synthese_out_dir,
         date_deb="2025-01-01",
         date_fin="2025-12-31",
         dept_code="21",
@@ -96,9 +160,17 @@ def test_generate_synthese_profile_outputs_detailed_and_brochure_with_same_perio
         diffusion="externe",
         cartes=False,
     )
+    generate_synthese_brochure_pdf_report(
+        synthese_out_dir,
+        date_deb="2025-01-01",
+        date_fin="2025-12-31",
+        dept_code="21",
+        diffusion="externe",
+        cartes=False,
+    )
 
-    detailed_pdf = OUT_DIR / "synthese_activite_PA_PJ_ext.pdf"
-    brochure_pdf = OUT_DIR / "synthese_activite_PA_PJ_brochure_ext.pdf"
+    detailed_pdf = synthese_out_dir / "synthese_activite_PA_PJ_ext.pdf"
+    brochure_pdf = synthese_out_dir / "synthese_activite_PA_PJ_brochure_ext.pdf"
 
     assert detailed_pdf.is_file()
     assert brochure_pdf.is_file()
@@ -114,12 +186,11 @@ def test_generate_synthese_profile_outputs_detailed_and_brochure_with_same_perio
     assert unexpected_period not in brochure_text
 
 
-@pytest.mark.skipif(not OUT_DIR.is_dir(), reason="Données de sortie synthèse absentes")
-def test_detailed_pdf_section_3_1_keeps_low_share_themes() -> None:
+def test_detailed_pdf_section_3_1_keeps_low_share_themes(synthese_out_dir: Path) -> None:
     from core.engine.generation_pdf_synthese import generate_synthese_pdf_report
 
     generate_synthese_pdf_report(
-        OUT_DIR,
+        synthese_out_dir,
         date_deb="2025-01-01",
         date_fin="2025-12-31",
         dept_code="21",
@@ -128,7 +199,7 @@ def test_detailed_pdf_section_3_1_keeps_low_share_themes() -> None:
         cartes=False,
     )
 
-    detailed_pdf = OUT_DIR / "synthese_activite_PA_PJ_ext.pdf"
+    detailed_pdf = synthese_out_dir / "synthese_activite_PA_PJ_ext.pdf"
     section_text = _pdf_section_text(
         detailed_pdf,
         "3.1. Th",
@@ -146,12 +217,11 @@ def test_detailed_pdf_section_3_1_keeps_low_share_themes() -> None:
     assert section_text.count("Acteurs sylvicoles (effectifs d'usagers)") == 1
 
 
-@pytest.mark.skipif(not OUT_DIR.is_dir(), reason="Données de sortie synthèse absentes")
-def test_detailed_pdf_section_3_1_keeps_entreprise_title_with_table() -> None:
+def test_detailed_pdf_section_3_1_keeps_entreprise_title_with_table(synthese_out_dir: Path) -> None:
     from core.engine.generation_pdf_synthese import generate_synthese_pdf_report
 
     generate_synthese_pdf_report(
-        OUT_DIR,
+        synthese_out_dir,
         date_deb="2025-01-01",
         date_fin="2025-12-31",
         dept_code="21",
@@ -160,7 +230,7 @@ def test_detailed_pdf_section_3_1_keeps_entreprise_title_with_table() -> None:
         cartes=False,
     )
 
-    detailed_pdf = OUT_DIR / "synthese_activite_PA_PJ_ext.pdf"
+    detailed_pdf = synthese_out_dir / "synthese_activite_PA_PJ_ext.pdf"
     section_lines = _pdf_section_lines(detailed_pdf, "3.1. Th", "3.2. R")
     idx = next(i for i, line in enumerate(section_lines) if "Entreprise (effectifs d'usagers)" in line)
     window = section_lines[idx : idx + 10]
@@ -172,12 +242,11 @@ def test_detailed_pdf_section_3_1_keeps_entreprise_title_with_table() -> None:
     )
 
 
-@pytest.mark.skipif(not OUT_DIR.is_dir(), reason="Données de sortie synthèse absentes")
-def test_detailed_pdf_highlights_control_definition_and_section_2_reminder() -> None:
+def test_detailed_pdf_highlights_control_definition_and_section_2_reminder(synthese_out_dir: Path) -> None:
     from core.engine.generation_pdf_synthese import generate_synthese_pdf_report
 
     generate_synthese_pdf_report(
-        OUT_DIR,
+        synthese_out_dir,
         date_deb="2025-01-01",
         date_fin="2025-12-31",
         dept_code="21",
@@ -186,12 +255,12 @@ def test_detailed_pdf_highlights_control_definition_and_section_2_reminder() -> 
         cartes=False,
     )
 
-    detailed_pdf = OUT_DIR / "synthese_activite_PA_PJ_ext.pdf"
+    detailed_pdf = synthese_out_dir / "synthese_activite_PA_PJ_ext.pdf"
     detailed_text = _pdf_text(detailed_pdf)
 
     assert "Contrôle : définition et suites possibles" in detailed_text
     assert "Dans ce document, le terme contrôle renvoie exclusivement" in detailed_text
-    assert "aboutir à trois types de résultats" in detailed_text
+    assert "procédure d'enquête judiciaire" in detailed_text
     assert "Comme indiqué dans la notice méthodologique" in detailed_text
 
 

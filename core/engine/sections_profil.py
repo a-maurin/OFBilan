@@ -1305,6 +1305,13 @@ def render_sec5map(ctx: PdfContext) -> None:
             ctx.global_map_paths,
             layout=ctx.global_map_layout,
         )
+        pve_df = getattr(ctx, "pve", None)
+        if pve_df is not None and not getattr(pve_df, "empty", True) and "pve_position_centroide" in pve_df.columns:
+            n_cent = int(pve_df["pve_position_centroide"].fillna(False).astype(bool).sum())
+            if n_cent > 0:
+                ctx.builder.add_paragraph(
+                    f"<i>Légende : {n_cent} PVe sans coordonnées GPS disposant d'un code commune INSEE sont positionnés au centroïde communal.</i>"
+                )
     elif is_section_enabled(ctx.presentation_cfg, "sec5map", True) and show_map_fallback and ctx.show_placeholder:
         if has_cartography_catalog(ctx.profile):
             selected = list(ctx.profile.get("_cartes_selection") or [])

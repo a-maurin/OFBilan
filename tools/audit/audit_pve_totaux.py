@@ -82,17 +82,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     root: Path = args.root.resolve()
-    sys.path.insert(0, str(root / "src"))
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
 
-    from ofbilan.common.chargeurs_donnees import load_pve
-    from ofbilan.engine.orchestrateur_profils import (
+    from core.common.chargeurs_donnees import load_pve
+    from core.engine.orchestrateur_profils import (
         _apply_restrict_geo_pnf,
         _filter_pve,
         load_profile_config,
     )
 
-    if not (root / "src" / "bilans").is_dir():
-        print(f"ERREUR : racine projet invalide (pas de src/bilans) : {root}")
+    if not (root / "core").is_dir():
+        print(f"ERREUR : racine projet invalide (pas de core/) : {root}")
         return 2
 
     profile = load_profile_config(root, str(args.profil).strip())

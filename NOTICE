@@ -1,27 +1,52 @@
-Bilans_production
-==================
+OFBilan
+=======
 
 Ce projet est développé par :
 
-  Aguirre MAURIN  
+  Aguirre MAURIN
   Courriel : aguirre.maurin@ofb.gouv.fr
 
-Le code de ce dépôt est distribué sous licence GNU General Public License, Version 3.0 (ou supérieure).
-Une copie de la licence est fournie dans le fichier LICENSE à la racine du projet
-et est également disponible à l'adresse suivante :
+Le code source de ce dépôt est distribué sous licence GNU General Public License,
+Version 3.0 (ou supérieure). Une copie de la licence est fournie dans le fichier
+LICENSE à la racine du projet et est également disponible à l'adresse suivante :
 
   https://www.gnu.org/licenses/gpl-3.0.html
 
-Sauf mention contraire, tous les fichiers source et la documentation
-sont soumis à cette licence.
+Sauf mention contraire, tous les fichiers source et la documentation sont soumis
+à cette licence.
 
-Composants tiers
-----------------
+Composants tiers embarqués
+--------------------------
 
-Ce projet s'appuie sur des bibliothèques et outils tiers (par exemple :
-Python, pandas, geopandas, QGIS, etc.), distribués sous leurs propres licences.
-Merci de vous référer à la documentation de ces projets pour les conditions
-complètes de licence.
+1. Bibliothèques Python embarquées dans `lib/` :
+   - odfpy (1.4.1) : double licence GNU GPL v2+ / Apache License 2.0
+     (texte de licence dans `lib/odfpy-1.4.1.dist-info/LICENSE`).
+   - pypdf (6.18.0) : licence BSD-3-Clause
+     (texte dans `lib/pypdf-6.18.0.dist-info/`).
+   - defusedxml (0.7.1) : licence Python Software Foundation License (PSFL)
+     (texte dans `lib/defusedxml-0.7.1.dist-info/`).
+
+2. Bibliothèques JavaScript / CSS embarquées dans `core/web/vendor/` :
+   - Leaflet (1.9.4) : licence BSD-2-Clause.
+   - leaflet-heat : licence BSD-2-Clause.
+   - Leaflet.markercluster : licence MIT.
+   - Chart.js (`chart.umd.js`) : licence MIT.
+   - html2canvas : licence MIT.
+   - driver.js : licence MIT.
+   - js-yaml (`js-yaml.min.js`) : licence MIT (`core/web/vendor/js-yaml.LICENSE.txt`).
+
+3. Dépendances système et environnement Python :
+   Python, pandas, geopandas, pyogrio, pyproj, shapely, reportlab, openpyxl,
+   matplotlib, PyYAML et QGIS sont distribués sous leurs propres licences.
+
+Logos et emblèmes institutionnels
+---------------------------------
+
+Les logos, marques et éléments graphiques de l'État et de l'Office français de
+la biodiversité présents notamment dans `ref/programme/logos/` restent soumis aux
+règles propres aux chartes graphiques et marques publiques de l'État. Ils sont
+exclus du champ de la licence libre GNU GPLv3 et ne peuvent être réutilisés ou
+modifiés hors du cadre institutionnel autorisé.
 
 Données et référentiels externes
 --------------------------------
@@ -29,5 +54,5 @@ Données et référentiels externes
 Les données et référentiels externes éventuellement utilisés (données OSCEAN,
 référentiels géographiques, etc.) restent soumis à leurs propres licences de
 diffusion et d'utilisation. Leur réutilisation doit respecter les conditions
-publiées par les producteurs de données (par exemple sur data.gouv.fr ou
-les plateformes des organismes concernés).
+publiées par les producteurs de données (par exemple sur data.gouv.fr ou les
+plateformes des organismes concernés).

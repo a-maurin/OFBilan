@@ -345,9 +345,11 @@ def _resolve_carto_dept(
 ) -> str:
     """Détermine le code du département concerné par la cartographie."""
     from core.common.utilitaires_metier import resolve_carto_dept_code
+    from core.common.bilan_config import get_default_territoire
 
-    echelle_eff = echelle or "departement"
-    code_eff = code or dept_code or "21"
+    def_ech, def_code = get_default_territoire()
+    echelle_eff = echelle or def_ech
+    code_eff = code or dept_code or def_code
     return resolve_carto_dept_code(echelle_eff, code_eff)
 
 
@@ -390,13 +392,16 @@ def _warn_unresolved_cartes(
             cartes_dir,
         )
         return
+    from core.common.bilan_config import get_default_territoire
+    _, default_dept = get_default_territoire()
     logger.warning(
         "Cartes absentes ou non valides pour le département %s (profils : %s). "
         "Sans QGIS, seules des cartes pré-générées avec marqueur .%s.dept sont acceptées "
-        "(rétrocompatibilité : département 21 sans marqueur). Dossier : %s.",
+        "(rétrocompatibilité : territoire par défaut %s sans marqueur). Dossier : %s.",
         carto_dept,
         ", ".join(profile_ids),
         carto_dept,
+        default_dept,
         cartes_dir,
     )
 

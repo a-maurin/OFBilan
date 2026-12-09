@@ -18,7 +18,7 @@ import logging
 import re
 import sys
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import Any, List, Optional, Union
 
 import numpy as np
 import pandas as pd
@@ -122,26 +122,97 @@ def load_concordance_natinf_snc(root: Path) -> pd.DataFrame:
     return pd.DataFrame(columns=["numero_natinf", "libelle_natinf", "domaine_snc", "theme_snc", "action_snc", "statut"])
 
 
-def enrich_pve_positions_from_pnf_commune_centroids(
+def _normalize_insee_code_series(series: pd.Series) -> pd.Series:
+    """Normalise les codes communes INSEE sur 5 caractères (zéros de tête, 2A/2B)."""
+    def _norm_one(val: Any) -> str:
+        if val is None or pd.isna(val):
+            return ""
+        s = str(val).strip().upper()
+        if not s or s in ("NAN", "NONE", "<NA>"):
+            return ""
+        if s.endswith(".0") and s[:-2].isdigit():
+            s = s[:-2]
+        m_corse = re.search(r"\b(2[AB]\d{3})\b", s)
+        if m_corse:
+            return m_corse.group(1)
+        m_num = re.search(r"(\d{1,5})", s)
+        if m_num:
+            code = m_num.group(1).zfill(5)
+            return "" if code == "00000" else code
+        return ""
+
+    return series.map(_norm_one)
+
+
+def enrich_pve_positions_from_commune_centroids(
     root: Path,
     df: pd.DataFrame,
     *,
     log: Optional[logging.Logger] = None,
+    overwrite_existing: bool = False,
 ) -> pd.DataFrame:
     """
-    Attache des coordonnées WGS84 fiables aux PVe : jointure ``INF-INSEE`` avec
-    la couche complète des 127 communes PNF (centroïdes calculés en EPSG:2154 puis
-    reprojetés en EPSG:4326), ou repli sur ``communes_PNF_centroides.shp``.
+    Géolocalise au centroïde communal (calculé en EPSG:2154 puis reprojeté en EPSG:4326)
+    tout PVe sans coordonnées GPS disposant d'un code commune INSEE (hors PNF également).
+    Ajoute le drapeau booléen ``pve_position_centroide`` et renseigne ``precision_loc``.
     """
     lg = log or logger
-    if df is None or df.empty or "INF-INSEE" not in df.columns:
+    if df is None or df.empty:
         return df
 
-    cd_mod = _cd()
-    shp_127 = cd_mod.get_pnf_127_communes_aoa_shp_path(root)
-    shp_fallback = ref_programme(root) / "sig" / "communes_pnf" / "communes_PNF_centroides.shp"
+    out = df.copy()
+    if "pve_position_centroide" not in out.columns:
+        out["pve_position_centroide"] = False
+    else:
+        out["pve_position_centroide"] = out["pve_position_centroide"].fillna(False).astype(bool)
 
-    cen_small = None
+    if "INF-INSEE" not in out.columns:
+        return out
+
+    # Harmoniser les colonnes GPS existantes sans écraser les coordonnées valides
+    for col in ("x", "y", "inf_gps_long", "inf_gps_lat"):
+        if col in out.columns:
+            out[col] = pd.to_numeric(
+                out[col].astype(str).str.replace(",", ".", regex=False), errors="coerce"
+            )
+        else:
+            out[col] = pd.Series(float("nan"), index=out.index, dtype="float64")
+
+    # Copier inf_gps_long/lat vers x/y si x/y sont manquants
+    out["x"] = out["x"].fillna(out["inf_gps_long"])
+    out["y"] = out["y"].fillna(out["inf_gps_lat"])
+    if overwrite_existing:
+        missing_mask = pd.Series(True, index=out.index, dtype=bool)
+    else:
+        has_gps = out["x"].notna() & out["y"].notna() & (out["x"] != 0.0) & (out["y"] != 0.0)
+        missing_mask = ~has_gps
+
+    if not missing_mask.any():
+        return out
+
+    cd_mod = _cd()
+    frames_cen: list[pd.DataFrame] = []
+
+    # 1. Référentiel général des communes (CSV ou couche vectorielle EPSG:2154 -> EPSG:4326)
+    # (ignoré si overwrite_existing=True, qui cible les référentiels PNF historiques)
+    if not overwrite_existing:
+        try:
+            cen_gen = cd_mod.load_communes_centroides(root)
+            if cen_gen is not None and not cen_gen.empty:
+                frames_cen.append(
+                    pd.DataFrame(
+                        {
+                            "INSEE_COM": _normalize_insee_code_series(cen_gen["code_insee"]),
+                            "_lon_cent": pd.to_numeric(cen_gen["lon"], errors="coerce"),
+                            "_lat_cent": pd.to_numeric(cen_gen["lat"], errors="coerce"),
+                        }
+                    )
+                )
+        except Exception as e:
+            lg.debug("Centroïdes communes généralistes indisponibles (%s) : %s", root, e)
+
+    # 2. Couche complète des 127 communes PNF (centroïdes calculés en EPSG:2154 puis EPSG:4326)
+    shp_127 = cd_mod.get_pnf_127_communes_aoa_shp_path(root)
     if shp_127.exists():
         try:
             cen = cd_mod.gpd.read_file(shp_127)
@@ -152,83 +223,84 @@ def enrich_pve_positions_from_pnf_commune_centroids(
                 elif not cen.crs.is_projected:
                     cen = cen.to_crs(epsg=2154)
                 pts_wgs84 = cen.geometry.centroid.to_crs(epsg=4326)
-                cen_small = pd.DataFrame(
-                    {
-                        "INSEE_COM": cen[insee_col]
-                        .astype(str)
-                        .str.extract(r"(\d{1,5})", expand=False)
-                        .fillna("")
-                        .str.zfill(5),
-                        "_lon_cent": pts_wgs84.x,
-                        "_lat_cent": pts_wgs84.y,
-                    }
+                frames_cen.append(
+                    pd.DataFrame(
+                        {
+                            "INSEE_COM": _normalize_insee_code_series(cen[insee_col]),
+                            "_lon_cent": pts_wgs84.x.to_numpy(dtype="float64"),
+                            "_lat_cent": pts_wgs84.y.to_numpy(dtype="float64"),
+                        }
+                    )
                 )
         except Exception as e:
             lg.warning("Lecture couche 127 communes PNF impossible (%s) : %s", shp_127, e)
-            cen_small = None
 
-    if cen_small is None:
-        if not shp_fallback.exists():
-            lg.debug(
-                "Centroïdes communes PNF absents (%s / %s) — coordonnées PVe non dérivées du référentiel.",
-                shp_127,
-                shp_fallback,
-            )
-            return df
+    # 3. Repli historique communes_PNF_centroides.shp
+    shp_fallback = ref_programme(root) / "sig" / "communes_pnf" / "communes_PNF_centroides.shp"
+    if shp_fallback.exists():
         try:
             cen = cd_mod.gpd.read_file(shp_fallback)
+            if not cen.empty and "INSEE_COM" in cen.columns:
+                lon_col = "long_centr" if "long_centr" in cen.columns else None
+                lat_col = "lat_centro" if "lat_centro" in cen.columns else None
+                if lon_col and lat_col:
+                    frames_cen.append(
+                        pd.DataFrame(
+                            {
+                                "INSEE_COM": _normalize_insee_code_series(cen["INSEE_COM"]),
+                                "_lon_cent": pd.to_numeric(cen[lon_col], errors="coerce"),
+                                "_lat_cent": pd.to_numeric(cen[lat_col], errors="coerce"),
+                            }
+                        )
+                    )
         except Exception as e:
             lg.warning("Lecture centroïdes PNF impossible (%s) : %s", shp_fallback, e)
-            return df
-        if cen.empty or "INSEE_COM" not in cen.columns:
-            return df
-        lon_col = "long_centr" if "long_centr" in cen.columns else None
-        lat_col = "lat_centro" if "lat_centro" in cen.columns else None
-        if lon_col is None or lat_col is None:
-            lg.warning("Shapefile centroïdes PNF : colonnes long_centr / lat_centro introuvables.")
-            return df
-        cen_small = cen[["INSEE_COM", lon_col, lat_col]].copy()
-        cen_small["INSEE_COM"] = (
-            cen_small["INSEE_COM"]
-            .astype(str)
-            .str.extract(r"(\d{1,5})", expand=False)
-            .fillna("")
-            .str.zfill(5)
-        )
-        cen_small = cen_small.rename(columns={lon_col: "_lon_cent", lat_col: "_lat_cent"})
 
-    cen_small = cen_small[cen_small["INSEE_COM"] != "00000"].drop_duplicates(subset=["INSEE_COM"], keep="first")
+    if not frames_cen:
+        return out
 
-    out = df.copy()
-    out["_insee_pve"] = (
-        out["INF-INSEE"]
-        .astype(str)
-        .str.extract(r"(\d{1,5})", expand=False)
-        .fillna("")
-        .str.zfill(5)
-    )
+    cen_small = pd.concat(frames_cen, ignore_index=True)
+    cen_small = cen_small[
+        (cen_small["INSEE_COM"] != "")
+        & cen_small["_lon_cent"].notna()
+        & cen_small["_lat_cent"].notna()
+    ].drop_duplicates(subset=["INSEE_COM"], keep="first")
+
+    if cen_small.empty:
+        return out
+
+    out["_insee_pve"] = _normalize_insee_code_series(out["INF-INSEE"])
     merged = out.merge(cen_small, left_on="_insee_pve", right_on="INSEE_COM", how="left")
-    ok = merged["_lon_cent"].notna() & merged["_lat_cent"].notna()
+    ok = missing_mask.values & merged["_lon_cent"].notna().values & merged["_lat_cent"].notna().values
     n = int(ok.sum())
     if n:
         lon = pd.to_numeric(merged.loc[ok, "_lon_cent"], errors="coerce")
         lat = pd.to_numeric(merged.loc[ok, "_lat_cent"], errors="coerce")
-        for col in ("x", "y", "inf_gps_long", "inf_gps_lat"):
-            if col in merged.columns:
-                merged[col] = pd.to_numeric(merged[col], errors="coerce")
-            else:
-                merged[col] = pd.Series(float("nan"), index=merged.index, dtype="float64")
         merged.loc[ok, "x"] = lon
         merged.loc[ok, "y"] = lat
         merged.loc[ok, "inf_gps_long"] = lon
         merged.loc[ok, "inf_gps_lat"] = lat
+        merged.loc[ok, "pve_position_centroide"] = True
+        if "precision_loc" not in merged.columns:
+            merged["precision_loc"] = "GPS Fait (Exacte)"
+        merged.loc[ok, "precision_loc"] = "Centroïde communal (sans GPS)"
         lg.info(
-            "PVe : %s ligne(s) géolocalisées au centroïde commune PNF (jointure INF-INSEE).",
+            "PVe : %s ligne(s) sans GPS géolocalisées au centroïde communal (INF-INSEE).",
             n,
         )
     drop_cols = [c for c in ("_insee_pve", "INSEE_COM", "_lon_cent", "_lat_cent") if c in merged.columns]
     merged = merged.drop(columns=drop_cols, errors="ignore")
     return merged
+
+
+def enrich_pve_positions_from_pnf_commune_centroids(
+    root: Path,
+    df: pd.DataFrame,
+    *,
+    log: Optional[logging.Logger] = None,
+) -> pd.DataFrame:
+    """Alias rétrocompatible vers ``enrich_pve_positions_from_commune_centroids``."""
+    return enrich_pve_positions_from_commune_centroids(root, df, log=log, overwrite_existing=True)
 
 
 def _filter_pve_perimetre(
@@ -360,13 +432,7 @@ def load_pve(
                 df = pd.read_excel(path, dtype=str, engine="openpyxl")
 
             if "INF-INSEE" in df.columns:
-                df["INF-INSEE"] = (
-                    df["INF-INSEE"]
-                    .astype(str)
-                    .str.extract(r"(\d{1,5})", expand=False)
-                    .fillna("")
-                    .str.zfill(5)
-                )
+                df["INF-INSEE"] = _normalize_insee_code_series(df["INF-INSEE"])
 
             if "INF-DEPARTEMENT" in df.columns and "INF-DEPART" not in df.columns:
                 df["INF-DEPART"] = df["INF-DEPARTEMENT"]
@@ -452,7 +518,7 @@ def load_pve(
                 n_before_period - n_after_period,
             )
 
-    df = cd.enrich_pve_positions_from_pnf_commune_centroids(root, df, log=logger)
+    df = enrich_pve_positions_from_commune_centroids(root, df, log=logger)
 
     if "theme" not in df.columns and "THEME" not in df.columns:
         try:

@@ -236,7 +236,9 @@ def resolve_layer_names(
             return [(pochoir_candidates[0], "dept")]
         if configured_name and configured_name in names:
             if configured_name in ("pochoir_departement", "emprise_dep"):
-                if normalize_dept_code(dept_code) == "21":
+                from core.common.bilan_config import get_default_territoire
+                _, default_dept = get_default_territoire()
+                if normalize_dept_code(dept_code) == normalize_dept_code(default_dept):
                     return [(configured_name, "dept")]
             elif not configured_name.startswith("pochoir_sd"):
                 return [(configured_name, "dept")]

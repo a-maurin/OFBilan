@@ -317,6 +317,10 @@ DEFAULT_PDF_PRESENTATION_CONFIG: dict[str, Any] = {
             "charts": {
                 "pie_width_ratio_base": 0.34,
             },
+            "footer": {
+                "software_mention": "Généré avec OFBilan - Logiciel libre (GNU GPLv3). Auteur : Aguirre MAURIN",
+                "dynamic_service": True,
+            },
         },
         "blocks": {},
         "cartographie": {
@@ -1051,17 +1055,28 @@ def format_perimetre_title_label(echelle: str, perimetre_name_typo: str) -> str:
     if (reg_val != f"Région {p_name}" and reg_val != p_name) or e_norm == "region":
         return f"Région {p_name}"
 
-    # Détection multi-départements (ex: "21_52", "21, 52", "Côte-d'Or et Haute-Marne")
+    # Détection multi-départements (ex: "21_52", "21, 52", "Côte-d'Or et Haute-Marne", "Côte-d’Or et Haute-Marne")
     clean_p = p_name.replace(" et ", ",").replace("_", ",")
     raw_tokens = [t.strip() for t in clean_p.split(",") if t.strip()]
-    all_depts = [t for t in raw_tokens if t in DEPT_NAMES or t.isdigit() or t in DEPT_NAMES.values()]
+    dept_names_norm = {v.replace("’", "'"): v for v in DEPT_NAMES.values()}
+    all_depts = [
+        t for t in raw_tokens
+        if t in DEPT_NAMES or t.isdigit() or t in DEPT_NAMES.values() or t.replace("’", "'") in dept_names_norm
+    ]
 
     if len(all_depts) > 1:
-        formatted_depts = [get_dept_name(d) for d in all_depts]
+        formatted_depts = []
+        for d in all_depts:
+            d_ascii = d.replace("’", "'")
+            name_d = get_dept_name(d) if (d in DEPT_NAMES or d.isdigit()) else d
+            coord_d = get_dept_coord(d_ascii)
+            formatted_depts.append(f"{coord_d} {name_d}")
         if len(formatted_depts) == 2:
             return f"Départements {formatted_depts[0]} et {formatted_depts[1]}"
-        else:
-            return f"Départements {', '.join(formatted_depts[:-1])} et {formatted_depts[-1]}"
+        return f"Départements {', '.join(formatted_depts[:-1])} et {formatted_depts[-1]}"
+
+    if e_norm == "pnf":
+        return p_name
 
     if e_norm == "departement":
         if p_name.lower().startswith("département"):
