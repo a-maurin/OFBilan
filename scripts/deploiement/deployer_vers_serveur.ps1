@@ -121,6 +121,8 @@ $excludeDirs = @(
 )
 
 $excludeFiles = @(
+    "*.local.txt",
+    "qgis_python_path.txt",
     "*.pyc",
     "*.pyo",
     "*.pyd",
