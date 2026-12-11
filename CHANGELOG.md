@@ -2,6 +2,13 @@
 
 Toutes les modifications notables apportées au projet **OFBilan** depuis la version **v0.9.1** sont documentées ci-dessous.
 
+## [1.0.9] - 2026-12-11
+
+### Correctif de lancement sur poste client Windows
+* **Compatibilité Python 3.9 (QGIS 3.22+)** : généralisation des annotations différées (`from __future__ import annotations`) sur l'ensemble des modules moteurs et utilitaires, et alignement de `requires-python = ">=3.9"`.
+* **Durcissement du lanceur et de l'installeur Windows** : journalisation précoce dans `%LOCALAPPDATA%\OFBilan\logs\` (`lanceur.log`, `installation.log`), contrôle strict du code retour Robocopy avant création du raccourci local, tri numérique des versions QGIS, support OSGeo4W et `o4w_env.bat`, et alertes `MessageBox` non bloquantes en mode fenêtre cachée.
+* **Relais QGIS et port de repli** : résolution sécurisée de l'interpréteur Python QGIS sans relance de `qgis*-bin.exe`, capture `stderr` dans `plugin_serveur_stderr.log` avec alerte en cas d'arrêt immédiat, et alignement du port de repli sur `5000`.
+
 ## [1.0.8] - 2026-12-09
 
 ### Calculs métier et OFBilan Explorer

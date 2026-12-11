@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ofbilan"
-version = "1.0.8"
+version = "1.0.9"
 description = "Generation des bilans PDF globaux et thematiques"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.9"
 license = { file = "LICENSE" }
 authors = [{ name = "Aguirre Maurin" }]
 dependencies = [
