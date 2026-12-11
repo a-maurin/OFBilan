@@ -27,6 +27,8 @@ Fonctions clés :
   2. Complétion automatique des entrées manquantes pour garantir la rétro-compatibilité des bilans pluriannuels.
 ========================================================================================
 """
+from __future__ import annotations
+
 import csv
 import os
 import re

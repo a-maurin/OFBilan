@@ -130,9 +130,9 @@ sys.path.insert(0, str(SRC_DIR))
 try:
     from core.parametres_utilisateur import lire_parametres
     _params = lire_parametres()
-    PORT = int(_params.get("tech", {}).get("port_serveur", 8000))
+    PORT = int(_params.get("tech", {}).get("port_serveur", 5000))
 except Exception:
-    PORT = 8000
+    PORT = 5000
 
 _PRELOAD_LOGS = []
 

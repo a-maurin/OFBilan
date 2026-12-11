@@ -18,6 +18,7 @@
 """
 Module de vérification des dépendances et d'injection des bibliothèques portables.
 """
+from __future__ import annotations
 
 import sys
 import logging

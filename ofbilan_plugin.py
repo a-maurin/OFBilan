@@ -33,8 +33,11 @@ Rôles principaux :
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -50,6 +53,53 @@ except ImportError:
 
 from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QAction, QMessageBox
+
+
+def _get_plugin_stderr_log_path() -> Path:
+    """Retourne le chemin du fichier de log stderr pour le serveur lancé depuis QGIS."""
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        log_dir = Path(local_app_data) / "OFBilan" / "logs"
+    elif os.name != "nt":
+        log_dir = Path.home() / ".ofbilan" / "logs"
+    else:
+        log_dir = Path(tempfile.gettempdir()) / "OFBilan" / "logs"
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+        return log_dir / "plugin_serveur_stderr.log"
+    except OSError:
+        fallback_dir = Path(tempfile.gettempdir()) / "OFBilan" / "logs"
+        os.makedirs(fallback_dir, exist_ok=True)
+        return fallback_dir / "plugin_serveur_stderr.log"
+
+
+def _resolve_qgis_python_executable(current_exe: Optional[str] = None) -> Optional[str]:
+    """Résout l'exécutable Python réel à partir de sys.executable et refuse de relancer qgis*-bin.exe."""
+    exe = current_exe or sys.executable
+    if not exe:
+        return None
+    exe_path = Path(exe)
+    if "qgis" not in exe_path.name.lower():
+        return str(exe_path)
+
+    bin_dir = exe_path.parent
+    for candidate in (bin_dir / "python3.exe", bin_dir / "python.exe"):
+        if candidate.is_file():
+            return str(candidate)
+
+    apps_dir = bin_dir.parent / "apps"
+    if apps_dir.is_dir():
+        py_dirs = sorted(
+            (p for p in apps_dir.iterdir() if p.is_dir() and p.name.lower().startswith("python3")),
+            key=lambda p: tuple(int(m) for m in re.findall(r"\d+", p.name)) or (0,),
+            reverse=True,
+        )
+        for py_dir in py_dirs:
+            candidate = py_dir / "python.exe"
+            if candidate.is_file():
+                return str(candidate)
+
+    return None
 
 
 def _resolve_remote_root(plugin_dir: Path) -> Optional[str]:
@@ -134,20 +184,40 @@ class OFBilanPlugin:
         serveur_script = self.plugin_dir / 'core' / 'web' / 'serveur.py'
 
         try:
-            python_exe = sys.executable
-            if os.name == 'nt' and "qgis" in python_exe.lower():
-                bin_dir = Path(python_exe).parent
-                if (bin_dir / "python.exe").exists():
-                    python_exe = str(bin_dir / "python.exe")
-                elif (bin_dir / "python3.exe").exists():
-                    python_exe = str(bin_dir / "python3.exe")
+            python_exe = _resolve_qgis_python_executable()
+            if not python_exe:
+                self.iface.messageBar().pushMessage(
+                    "OFBilan",
+                    "Interpréteur Python QGIS introuvable (refus de relancer l'exécutable QGIS).",
+                    level=2,
+                    duration=8,
+                )
+                return
 
-            self.server_process = subprocess.Popen(
-                [python_exe, str(serveur_script)],
-                env=env,
-                cwd=str(self.plugin_dir),
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-            )
+            stderr_log = _get_plugin_stderr_log_path()
+            log_fh = open(stderr_log, "a", encoding="utf-8", errors="replace")
+            try:
+                self.server_process = subprocess.Popen(
+                    [python_exe, str(serveur_script)],
+                    env=env,
+                    cwd=str(self.plugin_dir),
+                    stdout=log_fh,
+                    stderr=log_fh,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+                )
+            finally:
+                log_fh.close()
+
+            time.sleep(0.4)
+            rc = self.server_process.poll()
+            if rc is not None:
+                self.iface.messageBar().pushMessage(
+                    "OFBilan",
+                    f"Le serveur web s'est arrêté immédiatement (code {rc}). Voir : {stderr_log}",
+                    level=2,
+                    duration=10,
+                )
+                return
 
             self.iface.messageBar().pushMessage("OFBilan", "Démarrage du serveur web...", level=0, duration=3)
 

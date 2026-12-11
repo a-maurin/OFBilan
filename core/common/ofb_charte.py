@@ -28,6 +28,8 @@ Contenu :
   4. Classe d'animation visuelle 'Spinner' pour la console lors du traitement batch.
 ========================================================================================
 """
+from __future__ import annotations
+
 import logging
 import os
 import sys

@@ -29,6 +29,68 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 $PSScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $ProjectRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 
+# -----------------------------------------------------------------------------
+# Journalisation precoce du lanceur (%LOCALAPPDATA%\OFBilan\logs\lanceur.log)
+# -----------------------------------------------------------------------------
+$LocalAppDataRoot = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "OFBilan" } else { Join-Path $env:USERPROFILE ".ofbilan" }
+$LogDir = Join-Path $LocalAppDataRoot "logs"
+$LauncherLog = Join-Path $LogDir "lanceur.log"
+$PyErrLog = Join-Path $LogDir "lanceur_python_stderr.log"
+
+try {
+    if (-not (Test-Path -LiteralPath $LogDir)) {
+        [System.IO.Directory]::CreateDirectory($LogDir) | Out-Null
+    }
+} catch {}
+
+function Write-LauncherLog {
+    param(
+        [string]$Message,
+        [string]$Level = "INFO"
+    )
+    $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+    $line = "[$ts] [$Level] $Message"
+    try {
+        if (-not (Test-Path -LiteralPath $LogDir)) {
+            [System.IO.Directory]::CreateDirectory($LogDir) | Out-Null
+        }
+        Add-Content -LiteralPath $LauncherLog -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
+    } catch {}
+}
+
+function Show-LauncherError {
+    param(
+        [string]$Title,
+        [string]$Message
+    )
+    Write-LauncherLog -Message "$Title : $Message" -Level "ERROR"
+    Write-Host "[ERREUR] $Message" -ForegroundColor Red
+    Write-Host "Journal disponible : $LauncherLog" -ForegroundColor Yellow
+
+    $fullMsg = "$Message`r`n`r`nConsultez le journal :`r`n$LauncherLog"
+    $shown = $false
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        [System.Windows.Forms.MessageBox]::Show(
+            $fullMsg,
+            $Title,
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Error
+        ) | Out-Null
+        $shown = $true
+    } catch {}
+
+    if (-not $shown -and [Environment]::UserInteractive) {
+        try {
+            if (-not [Console]::IsInputRedirected) {
+                Read-Host "Appuyez sur Entree pour quitter..."
+            }
+        } catch {}
+    }
+}
+
+Write-LauncherLog "=== Demarrage lanceur OFBilan (ProjectRoot=$ProjectRoot) ==="
+
 Write-Host "=====================================" -ForegroundColor Cyan
 Write-Host "     Lancement du serveur OFBilan" -ForegroundColor Cyan
 Write-Host "=====================================" -ForegroundColor Cyan
@@ -61,6 +123,7 @@ $executionRoot = $ProjectRoot
 
 if ($isCurrentNetwork) {
     $serverSource = $ProjectRoot
+    Write-LauncherLog "Mode reseau detecte : source=$serverSource"
     try {
         $cfgDir = Split-Path -Parent $SourceConfigFile
         if (-not (Test-Path $cfgDir)) { [System.IO.Directory]::CreateDirectory($cfgDir) | Out-Null }
@@ -72,8 +135,11 @@ if ($isCurrentNetwork) {
             $saved = (Get-Content $SourceConfigFile -Raw -Encoding UTF8).Trim()
             if ($saved) {
                 $serverSource = $saved
+                Write-LauncherLog "Source reseau lue depuis source_serveur.txt : $serverSource"
             }
         } catch {}
+    } else {
+        Write-LauncherLog "source_serveur.txt absent en mode local ($SourceConfigFile)." "WARN"
     }
 }
 
@@ -168,6 +234,7 @@ if ($serverSource) {
 
         & robocopy @robocopyArgs
         $rcExit = $LASTEXITCODE
+        Write-LauncherLog "Synchronisation Robocopy terminee (code=$rcExit, source=$serverSource)"
 
         if ($gabaritsBackupDir -and (Test-Path -LiteralPath $gabaritsBackupDir)) {
             if (-not (Test-Path -LiteralPath $localGabaritsDir)) {
@@ -229,30 +296,40 @@ if (-not $qgisPython -and $env:QGIS_PYTHON -and (Test-Path $env:QGIS_PYTHON)) {
     $qgisPython = $env:QGIS_PYTHON
 }
 
-# 3. Parcours des Program Files par version decroissante
+# 3. Parcours des Program Files et AppData\Programs par version numerique decroissante
 if (-not $qgisPython) {
-    $candidates = @()
+    $batCandidates = @()
+    $exeCandidates = @()
     $pfs = @()
     $pf = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::ProgramFiles)
     if ($pf) { $pfs += $pf }
     $pf86 = ${env:ProgramFiles(x86)}
     if ($pf86) { $pfs += $pf86 }
+    if ($env:LOCALAPPDATA) {
+        $localProg = Join-Path $env:LOCALAPPDATA "Programs"
+        if (Test-Path $localProg) { $pfs += $localProg }
+    }
 
     foreach ($p in $pfs) {
         if (Test-Path $p) {
-            $qdirs = Get-ChildItem -Path $p -Filter "QGIS*" -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+            $qdirs = Get-ChildItem -Path $p -Filter "QGIS*" -Directory -ErrorAction SilentlyContinue | Sort-Object {
+                $nums = [regex]::Matches($_.Name, '\d+') | ForEach-Object { $_.Value.PadLeft(6, '0') }
+                if ($nums.Count -gt 0) { ($nums -join '.') } else { $_.Name }
+            } -Descending
             foreach ($qd in $qdirs) {
                 $batLtr = Join-Path $qd.FullName "bin\python-qgis-ltr.bat"
                 $batStd = Join-Path $qd.FullName "bin\python-qgis.bat"
                 $pyExe = Join-Path $qd.FullName "bin\python.exe"
-                if (Test-Path $batLtr) { $candidates += $batLtr }
-                elseif (Test-Path $batStd) { $candidates += $batStd }
-                elseif (Test-Path $pyExe) { $candidates += $pyExe }
+                if (Test-Path $batLtr) { $batCandidates += $batLtr }
+                elseif (Test-Path $batStd) { $batCandidates += $batStd }
+                elseif (Test-Path $pyExe) { $exeCandidates += $pyExe }
             }
         }
     }
-    if ($candidates.Count -gt 0) {
-        $qgisPython = $candidates[0]
+    if ($batCandidates.Count -gt 0) {
+        $qgisPython = $batCandidates[0]
+    } elseif ($exeCandidates.Count -gt 0) {
+        $qgisPython = $exeCandidates[0]
     }
 }
 
@@ -262,7 +339,9 @@ if (-not $qgisPython) {
         "$env:LOCALAPPDATA\Programs\OSGeo4W\bin\python-qgis-ltr.bat",
         "$env:LOCALAPPDATA\Programs\OSGeo4W\bin\python-qgis.bat",
         "C:\OSGeo4W64\bin\python-qgis-ltr.bat",
-        "C:\OSGeo4W\bin\python-qgis-ltr.bat"
+        "C:\OSGeo4W64\bin\python-qgis.bat",
+        "C:\OSGeo4W\bin\python-qgis-ltr.bat",
+        "C:\OSGeo4W\bin\python-qgis.bat"
     )
     foreach ($fb in $fallbacks) {
         if (Test-Path $fb) {
@@ -273,11 +352,11 @@ if (-not $qgisPython) {
 }
 
 if (-not $qgisPython) {
-    Write-Host "[ERREUR] Impossible de trouver l'interpreteur Python de QGIS." -ForegroundColor Red
-    Write-Host "Veuillez verifier que QGIS est installe sur ce poste." -ForegroundColor Yellow
-    Read-Host "Appuyez sur Entree pour quitter..."
+    Show-LauncherError -Title "OFBilan - QGIS introuvable" -Message "Impossible de trouver l'interpreteur Python de QGIS sur ce poste. Verifiez que QGIS (3.22+) est installe."
     exit 1
 }
+
+Write-LauncherLog "Interpreteur QGIS retenu : $qgisPython"
 
 # Mémorisation dans le cache local pour accélérer les prochains lancements
 if ($qgisPython -and $qgisCacheFile) {
@@ -318,9 +397,60 @@ if ($args) {
     $passArgs += $args
 }
 
+Write-LauncherLog "Lancement serveur : executionRoot=$executionRoot ; script=$serveurScript"
 Push-Location $executionRoot
+$pyExit = 0
+$tmpWrapper = $null
+$activePyErrLog = $PyErrLog
 try {
-    & "$qgisPython" "$serveurScript" $passArgs
+    if (Test-Path -LiteralPath $PyErrLog) {
+        Remove-Item -LiteralPath $PyErrLog -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $PyErrLog) {
+        $activePyErrLog = Join-Path $LogDir ("lanceur_python_stderr_" + $PID + ".log")
+    }
+    $qgisBinDir = Split-Path -Parent $qgisPython
+    $o4wEnv = Join-Path $qgisBinDir "o4w_env.bat"
+    $isBarePythonExe = ([System.IO.Path]::GetFileName($qgisPython).ToLowerInvariant() -eq "python.exe")
+
+    if ($isBarePythonExe -and (Test-Path -LiteralPath $o4wEnv)) {
+        Write-LauncherLog "Initialisation OSGeo4W via o4w_env.bat pour $qgisPython"
+        $tmpWrapper = Join-Path $env:TEMP ("ofbilan_launch_" + [guid]::NewGuid().ToString("N") + ".cmd")
+        $cmdLines = @(
+            "@echo off",
+            "call `"$o4wEnv`"",
+            "`"$qgisPython`" `"$serveurScript`" %*"
+        )
+        Set-Content -LiteralPath $tmpWrapper -Value $cmdLines -Encoding ASCII -Force
+        & "$tmpWrapper" @passArgs 2>> "$activePyErrLog"
+        $pyExit = $LASTEXITCODE
+    } else {
+        & "$qgisPython" "$serveurScript" @passArgs 2>> "$activePyErrLog"
+        $pyExit = $LASTEXITCODE
+    }
 } finally {
+    if ($tmpWrapper -and (Test-Path -LiteralPath $tmpWrapper)) {
+        Remove-Item -LiteralPath $tmpWrapper -Force -ErrorAction SilentlyContinue
+    }
     Pop-Location
 }
+
+if ($pyExit -ne 0) {
+    $errTail = ""
+    if (Test-Path -LiteralPath $activePyErrLog) {
+        try {
+            $lines = Get-Content -LiteralPath $activePyErrLog -Tail 20 -ErrorAction SilentlyContinue
+            if ($lines) {
+                $errTail = ($lines -join "`r`n")
+                Write-LauncherLog "Stderr Python (code=$pyExit) :`r`n$errTail" "ERROR"
+            }
+        } catch {}
+    }
+    $msgErr = "Le serveur OFBilan s'est arrete de facon inattendue (code $pyExit)."
+    if ($errTail) {
+        $msgErr += "`r`n`r`nDerniere erreur :`r`n$($errTail.Substring(0, [Math]::Min(400, $errTail.Length)))"
+    }
+    Show-LauncherError -Title "OFBilan - Echec du demarrage" -Message $msgErr
+    exit $pyExit
+}
+Write-LauncherLog "Arret normal du serveur (code=0)."

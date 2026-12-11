@@ -36,54 +36,19 @@ Write-Host "Dossier source detecte : $ProjectRoot" -ForegroundColor Gray
 Write-Host ""
 
 # -------------------------------------------------------------
-# 1. Creation du raccourci sur le Bureau
+# 1. Initialisation du miroir local et de la jonction QGIS
 # -------------------------------------------------------------
-try {
-    Write-Host "[1/2] Creation du raccourci sur le Bureau..." -ForegroundColor Yellow
-    $desktopPath = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::Desktop)
-    $shortcutPath = Join-Path $desktopPath "OFBilan.lnk"
+Write-Host "[1/2] Synchronisation locale et configuration de la jonction QGIS..." -ForegroundColor Yellow
 
-    $wshShell = New-Object -ComObject WScript.Shell
-    $shortcut = $wshShell.CreateShortcut($shortcutPath)
-    $shortcut.TargetPath = "powershell.exe"
-
-    $scriptLauncher = Join-Path $ProjectRoot "scripts\lancement\demarrer_serveur_OFBilan.ps1"
-    $shortcut.Arguments = "-WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptLauncher`""
-    $shortcut.WorkingDirectory = $ProjectRoot
-
-    # Copie locale de l'icone dans LOCALAPPDATA (immunite contre restrictions reseau et apostrophes)
-    $localIconDir = Join-Path $env:LOCALAPPDATA "OFBilan"
-    if (-not (Test-Path $localIconDir)) {
-        New-Item -ItemType Directory -Path $localIconDir -Force | Out-Null
-    }
-    $localIconPath = Join-Path $localIconDir "icon.ico"
-    $sourceIcon = Join-Path $ProjectRoot "icon.ico"
-    if (Test-Path $sourceIcon) {
-        Copy-Item -Path $sourceIcon -Destination $localIconPath -Force
-    }
-    
-    if (Test-Path $localIconPath) {
-        $shortcut.IconLocation = "$localIconPath,0"
-    }
-    $shortcut.Description = "OFBilan - Edition de bilans et cartographie"
-    $shortcut.Save()
-
-    # Rafraichissement doux du cache d'icones Windows
-    Start-Process -FilePath "ie4uinit.exe" -ArgumentList "-show" -WindowStyle Hidden -ErrorAction SilentlyContinue
-
-    Write-Host "  [OK] Raccourci 'OFBilan' cree sur le Bureau." -ForegroundColor Green
-} catch {
-    Write-Host "  [ATTENTION] Impossible de creer le raccourci Bureau : $_" -ForegroundColor Red
+$LocalAppDataRoot = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "OFBilan" } else { Join-Path $env:USERPROFILE ".ofbilan" }
+$LogDir = Join-Path $LocalAppDataRoot "logs"
+$InstallLog = Join-Path $LogDir "installation.log"
+if (-not (Test-Path -LiteralPath $LogDir)) {
+    [System.IO.Directory]::CreateDirectory($LogDir) | Out-Null
 }
 
-# -------------------------------------------------------------
-# 2. Initialisation du miroir local et de la jonction QGIS
-# -------------------------------------------------------------
-Write-Host ""
-Write-Host "[2/2] Configuration de la jonction pour QGIS..." -ForegroundColor Yellow
-
-$LocalAppDir = Join-Path $env:LOCALAPPDATA "OFBilan\app"
-$SourceConfigFile = Join-Path $env:LOCALAPPDATA "OFBilan\source_serveur.txt"
+$LocalAppDir = Join-Path $LocalAppDataRoot "app"
+$SourceConfigFile = Join-Path $LocalAppDataRoot "source_serveur.txt"
 
 function Test-IsNetworkLocation([string]$PathToCheck) {
     if (-not $PathToCheck) { return $false }
@@ -137,7 +102,8 @@ if ($isNetwork) {
     }
 
     $robocopyArgs = @("$ProjectRoot", "$LocalAppDir", "/MIR", "/FFT", "/MT:8", "/R:1", "/W:1", "/XD") + $excludeDirs + @("/XF") + $excludeFiles + @("/NDL", "/NJH", "/NJS")
-    & robocopy @robocopyArgs | Out-Null
+    & robocopy @robocopyArgs | Out-File -FilePath $InstallLog -Encoding UTF8
+    $rcExit = $LASTEXITCODE
 
     if ($gabaritsBackupDir -and (Test-Path -LiteralPath $gabaritsBackupDir)) {
         if (-not (Test-Path -LiteralPath $localGabaritsDir)) {
@@ -148,6 +114,14 @@ if ($isNetwork) {
         }
         Remove-Item -LiteralPath $gabaritsBackupDir -Recurse -Force -ErrorAction SilentlyContinue
     }
+
+    if ($rcExit -ge 8) {
+        Write-Host "  [ERREUR] La synchronisation vers le miroir local a echoue (code Robocopy : $rcExit)." -ForegroundColor Red
+        Write-Host "  Fermez QGIS et OFBilan si une session est ouverte, puis consultez le journal :" -ForegroundColor Yellow
+        Write-Host "  $InstallLog" -ForegroundColor Yellow
+        exit $rcExit
+    }
+    Write-Host "  [OK] Miroir local SSD synchronise (code Robocopy : $rcExit)." -ForegroundColor Green
 
     $targetPluginDir = $LocalAppDir
 } else {
@@ -197,6 +171,50 @@ foreach ($pDir in $targetProfiles) {
     } catch {
         Write-Host "  [ATTENTION] Echec sur le profil $pDir : $_" -ForegroundColor Red
     }
+}
+
+Write-Host ""
+Write-Host "[2/2] Creation du raccourci sur le Bureau..." -ForegroundColor Yellow
+try {
+    $desktopPath = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::Desktop)
+    $shortcutPath = Join-Path $desktopPath "OFBilan.lnk"
+
+    $wshShell = New-Object -ComObject WScript.Shell
+    $shortcut = $wshShell.CreateShortcut($shortcutPath)
+    $shortcut.TargetPath = "powershell.exe"
+
+    # Pointage vers le lanceur local deja resolu (resilience hors-ligne et absence de blocage GPO sur UNC)
+    $shortcutRoot = $targetPluginDir
+    $scriptLauncher = Join-Path $shortcutRoot "scripts\lancement\demarrer_serveur_OFBilan.ps1"
+    $shortcut.Arguments = "-WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptLauncher`""
+    $shortcut.WorkingDirectory = $shortcutRoot
+
+    # Copie locale de l'icone dans LOCALAPPDATA (immunite contre restrictions reseau et apostrophes)
+    $localIconDir = $LocalAppDataRoot
+    if (-not (Test-Path $localIconDir)) {
+        New-Item -ItemType Directory -Path $localIconDir -Force | Out-Null
+    }
+    $localIconPath = Join-Path $localIconDir "icon.ico"
+    $sourceIcon = Join-Path $shortcutRoot "icon.ico"
+    if (-not (Test-Path $sourceIcon)) {
+        $sourceIcon = Join-Path $ProjectRoot "icon.ico"
+    }
+    if (Test-Path $sourceIcon) {
+        Copy-Item -Path $sourceIcon -Destination $localIconPath -Force
+    }
+
+    if (Test-Path $localIconPath) {
+        $shortcut.IconLocation = "$localIconPath,0"
+    }
+    $shortcut.Description = "OFBilan - Edition de bilans et cartographie"
+    $shortcut.Save()
+
+    # Rafraichissement doux du cache d'icones Windows
+    Start-Process -FilePath "ie4uinit.exe" -ArgumentList "-show" -WindowStyle Hidden -ErrorAction SilentlyContinue
+
+    Write-Host "  [OK] Raccourci 'OFBilan' cree sur le Bureau ($scriptLauncher)." -ForegroundColor Green
+} catch {
+    Write-Host "  [ATTENTION] Impossible de creer le raccourci Bureau : $_" -ForegroundColor Red
 }
 
 Write-Host ""

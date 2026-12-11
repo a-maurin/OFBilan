@@ -27,6 +27,8 @@ Méthode :
   pour proposer des correspondances automatiques entre les codes de 2023 et 2024.
 ========================================================================================
 """
+from __future__ import annotations
+
 import csv
 import os
 from difflib import SequenceMatcher

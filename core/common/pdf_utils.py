@@ -28,6 +28,8 @@ Fonctions principales :
   4. Générateur de tableaux d'indicateurs et chiffres clés (`key_figures_table`).
 ========================================================================================
 """
+from __future__ import annotations
+
 import re
 import textwrap
 from html import escape

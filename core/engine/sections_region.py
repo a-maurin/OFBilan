@@ -29,6 +29,8 @@ Rôles :
   4. Création des annexes régionales détaillées.
 ========================================================================================
 """
+from __future__ import annotations
+
 import logging
 import re
 from pathlib import Path

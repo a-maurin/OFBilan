@@ -29,6 +29,8 @@ Domaines couverts :
   5. Classification et filtrage des résultats de contrôles et zonages réglementaires (PNF, TUB).
 ========================================================================================
 """
+from __future__ import annotations
+
 import functools
 import logging
 import re
