@@ -1,2 +1,4 @@
 # Normalisation minimale pour garantir l'exécution des scripts shell sous Linux
 *.sh text eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
